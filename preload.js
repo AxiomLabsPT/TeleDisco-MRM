@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld('api', {
   escolherIndiceJson: call('escolherIndiceJson'),
   descriptografarLocal: call('descriptografarLocal'),
   abrirPastaLocal: call('abrirPastaLocal'),
+  abrirPastaLogs: call('abrirPastaLogs'),
   aoProgressoDescripto: (fn) => ipcRenderer.on('progressoDescripto', (_e, p) => fn(p)),
   opcoes: call('opcoes'),
   salvarOpcoes: call('salvarOpcoes'),

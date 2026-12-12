@@ -109,9 +109,10 @@ class Mounter {
     this.proc = proc;
     let lastErr = '';
     const onData = (d) => { const s = d.toString().trim(); if (s) { lastErr = s; this.log('[rclone]', s); } };
-    proc.stdout.on('data', onData);
-    proc.stderr.on('data', onData);
+    if (proc.stdout) { proc.stdout.on('data', onData); proc.stdout.on('error', () => {}); }
+    if (proc.stderr) { proc.stderr.on('data', onData); proc.stderr.on('error', () => {}); }
     let exited = false;
+    proc.on('error', (err) => { exited = true; lastErr = err.message; this.log('[rclone] erro ao iniciar:', err.message); });
     proc.on('exit', (code) => { exited = true; this.log('rclone saiu com código', code); if (this.proc === proc) { this.proc = null; this.mode = null; this.letter = null; if (this.onUnexpectedExit) this.onUnexpectedExit(code); } });
     for (let i = 0; i < 60; i++) {
       if (exited) throw new Error('rclone não conseguiu montar: ' + lastErr);

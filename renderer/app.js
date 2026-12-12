@@ -2457,3 +2457,7 @@ if (dropZone) {
     await enviarCaminhosDrive(paths, null);
   });
 }
+
+if ($('btAbrirPastaLogs')) {
+  $('btAbrirPastaLogs').onclick = () => chamar($('btAbrirPastaLogs'), 'abrirPastaLogs');
+}

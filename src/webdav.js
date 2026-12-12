@@ -51,12 +51,25 @@ class DriveServer {
 
   listen(port = 0) {
     return new Promise((resolve, reject) => {
-      this.server = http.createServer((req, res) => this._handle(req, res).catch((e) => this._fail(res, e)));
+      this.server = http.createServer((req, res) => {
+        req.on('error', () => {});
+        res.on('error', () => {});
+        this._handle(req, res).catch((e) => this._fail(res, e));
+      });
       this.server.requestTimeout = 0;
       this.server.headersTimeout = 60000;
       this.server.keepAliveTimeout = 30000;
-      this.server.on('error', reject);
-      this.server.listen(port, '127.0.0.1', () => { this.port = this.server.address().port; resolve(this.port); });
+      this.server.on('clientError', (_err, socket) => {
+        try { if (socket && socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
+      });
+      const onListenErr = (err) => reject(err);
+      this.server.once('error', onListenErr);
+      this.server.listen(port, '127.0.0.1', () => {
+        this.server.removeListener('error', onListenErr);
+        this.server.on('error', (err) => this.log('Erro no servidor WebDAV:', err.message));
+        this.port = this.server.address().port;
+        resolve(this.port);
+      });
     });
   }
 
@@ -66,8 +79,11 @@ class DriveServer {
     const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400 };
     const code = map[e.code] || 500;
     if (code === 500) this.log('Erro:', e.stack || e.message);
-    if (!res.headersSent) { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); }
-    res.end(String(e.message || e));
+    if (!res || res.destroyed || res.writableEnded) return;
+    try {
+      if (!res.headersSent) { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); }
+      res.end(String(e.message || e));
+    } catch {}
   }
 
   _track(type, name, total) {

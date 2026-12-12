@@ -200,12 +200,32 @@ class GerenciadorPartilha {
   async _garantirServidorHttp() {
     if (this.httpServer) return this.port;
     return new Promise((resolve, reject) => {
-      const srv = http.createServer((req, res) => this._tratarHttp(req, res).catch((e) => {
-        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Erro interno: ' + (e.message || e));
-      }));
-      srv.on('error', reject);
+      const srv = http.createServer((req, res) => {
+        req.on('error', () => {});
+        res.on('error', () => {});
+        this._tratarHttp(req, res).catch((e) => {
+          const msg = (e && e.message) ? e.message : String(e || 'erro desconhecido');
+          if (!/ECONNRESET|EPIPE|ERR_STREAM|ABORT/i.test(msg)) {
+            this.log('Erro HTTP P2P:', msg);
+          }
+          if (res.destroyed || res.writableEnded) return;
+          try {
+            if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Erro interno: ' + msg);
+          } catch {}
+        });
+      });
+      srv.requestTimeout = 0;
+      srv.headersTimeout = 60000;
+      srv.keepAliveTimeout = 30000;
+      srv.on('clientError', (_err, socket) => {
+        try { if (socket && socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
+      });
+      const onListenErr = (err) => reject(err);
+      srv.once('error', onListenErr);
       srv.listen(0, '0.0.0.0', () => {
+        srv.removeListener('error', onListenErr);
+        srv.on('error', (err) => this.log('Erro no servidor HTTP P2P:', err.message));
         this.httpServer = srv;
         this.port = srv.address().port;
         resolve(this.port);
@@ -224,49 +244,97 @@ class GerenciadorPartilha {
       return null;
     }
 
+    // Limpa processo órfão anterior antes de subir um novo túnel
+    if (this.tunnelProc) {
+      try { this.tunnelProc.kill(); } catch {}
+      this.tunnelProc = null;
+      this.tunnelUrl = null;
+    }
+
     this._tunnelPromise = new Promise((resolve) => {
       this.tunnelStatus = 'iniciando';
       this.tunnelErro = '';
       this.e._emit();
-      const proc = spawn(this.cloudflaredPath, ['tunnel', '--url', `http://127.0.0.1:${this.port}`, '--no-autoupdate'], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      let proc;
+      try {
+        proc = spawn(this.cloudflaredPath, ['tunnel', '--url', `http://127.0.0.1:${this.port}`, '--no-autoupdate'], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (e) {
+        this.tunnelStatus = 'erro';
+        this.tunnelErro = `Não foi possível iniciar o túnel público (${e.message}).`;
+        this.log('Erro ao iniciar cloudflared:', e.message);
+        this.e._emit();
+        return resolve(null);
+      }
       this.tunnelProc = proc;
       let resolvido = false;
-      const timer = setTimeout(() => {
+      let lastLogs = '';
+      const concluir = (url) => {
         if (!resolvido) {
           resolvido = true;
+          clearTimeout(timer);
+          resolve(url);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        if (!resolvido) {
           if (!this.tunnelUrl) {
             this.tunnelStatus = 'erro';
             this.tunnelErro = 'Tempo esgotado iniciando túnel público (o link de rede local continua ativo).';
+            this.log('Túnel P2P expirou ao conectar.' + (lastLogs ? ' Saída: ' + lastLogs.slice(-300) : ''));
+            if (this.tunnelProc === proc) {
+              try { proc.kill(); } catch {}
+              this.tunnelProc = null;
+            }
             this.e._emit();
           }
-          resolve(this.tunnelUrl);
+          concluir(this.tunnelUrl);
         }
       }, 20000);
 
       const onOut = (chunk) => {
         const txt = chunk.toString('utf8');
+        lastLogs = (lastLogs + txt).slice(-1200);
         const m = txt.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
         if (m && !this.tunnelUrl) {
           this.tunnelUrl = m[0];
           this.tunnelStatus = 'ativo';
           this.log('Túnel P2P público ativo:', this.tunnelUrl);
           this.e._emit();
-          if (!resolvido) { resolvido = true; clearTimeout(timer); resolve(this.tunnelUrl); }
+          concluir(this.tunnelUrl);
         }
       };
-      proc.stdout.on('data', onOut);
-      proc.stderr.on('data', onOut);
-      proc.on('exit', () => {
+      if (proc.stdout) { proc.stdout.on('data', onOut); proc.stdout.on('error', () => {}); }
+      if (proc.stderr) { proc.stderr.on('data', onOut); proc.stderr.on('error', () => {}); }
+      proc.on('error', (err) => {
+        this.log('Erro no processo cloudflared:', err.message);
         if (this.tunnelProc === proc) {
           this.tunnelProc = null;
           this.tunnelUrl = null;
-          this.tunnelStatus = 'parado';
+          this.tunnelStatus = 'erro';
+          this.tunnelErro = `Falha ao executar cloudflared.exe (${err.code || err.message}). Verifique se o antivírus não o bloqueou.`;
           this.e._emit();
         }
-        if (!resolvido) { resolvido = true; clearTimeout(timer); resolve(null); }
+        concluir(null);
+      });
+      proc.on('exit', (code, sig) => {
+        if (this.tunnelProc === proc) {
+          this.tunnelProc = null;
+          const tinhaUrl = !!this.tunnelUrl;
+          this.tunnelUrl = null;
+          if (!tinhaUrl && code && code !== 0) {
+            this.tunnelStatus = 'erro';
+            this.tunnelErro = `Túnel público encerrou inesperadamente (código ${code}).`;
+            this.log(`cloudflared saiu (code=${code}, sig=${sig || ''}):`, lastLogs.slice(-300));
+          } else {
+            this.tunnelStatus = 'parado';
+          }
+          this.e._emit();
+        }
+        concluir(null);
       });
     }).finally(() => { this._tunnelPromise = null; });
 
@@ -335,7 +403,12 @@ class GerenciadorPartilha {
     if (end < start) return;
     if (node.local) {
       const rs = fs.createReadStream(node.local, { start, end, highWaterMark: 1024 * 1024 });
-      for await (const c of rs) yield c;
+      try {
+        for await (const c of rs) yield c;
+      } finally {
+        rs.on('error', () => {});
+        try { rs.destroy(); } catch {}
+      }
       return;
     }
     let decipher = null;
@@ -769,7 +842,16 @@ class GerenciadorPartilha {
       if (tent && tent.n >= 8 && Date.now() < tent.ate) {
         return this._responderHtml(res, 429, 'Muitas tentativas', '<p class="sub">Aguarde 5 minutos antes de tentar novamente.</p>');
       }
-      const body = await new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c).toString('utf8'))); });
+      const body = await new Promise((r) => {
+        const c = [];
+        let tam = 0;
+        let done = false;
+        const fin = () => { if (!done) { done = true; r(Buffer.concat(c).toString('utf8')); } };
+        req.on('data', (d) => { tam += d.length; if (tam <= 16384) c.push(d); });
+        req.on('end', fin);
+        req.on('error', fin);
+        req.on('close', fin);
+      });
       const params = new URLSearchParams(body);
       const pin = params.get('pin') || '';
       if (!verificarPin(pin, s.pinSalt, s.pinHash)) {
@@ -795,6 +877,7 @@ class GerenciadorPartilha {
   }
 
   _responderHtml(res, status, titulo, corpo) {
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)} — TeleDisco MRM</title>
 <style>
@@ -907,12 +990,36 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
     if (size === 0) return res.end();
 
     let aborted = false;
-    res.on('close', () => { aborted = true; });
-    for await (const buf of this._lerItem(node, start, end)) {
-      if (aborted) break;
-      if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+    const onStop = () => { aborted = true; };
+    res.on('close', onStop);
+    res.on('error', onStop);
+    req.on('aborted', onStop);
+    const writeChunk = async (buf) => {
+      if (aborted || res.destroyed || res.writableEnded) { aborted = true; return; }
+      let ok = false;
+      try { ok = res.write(buf); } catch { aborted = true; return; }
+      if (!ok) {
+        await new Promise((r) => {
+          const fin = () => { res.off('drain', fin); res.off('close', fin); res.off('error', fin); r(); };
+          res.once('drain', fin);
+          res.once('close', fin);
+          res.once('error', fin);
+        });
+      }
+    };
+    try {
+      for await (const buf of this._lerItem(node, start, end)) {
+        if (aborted || res.destroyed) break;
+        await writeChunk(buf);
+      }
+    } finally {
+      res.off('close', onStop);
+      res.off('error', onStop);
+      req.off('aborted', onStop);
     }
-    res.end();
+    if (!aborted && !res.destroyed && !res.writableEnded) {
+      try { res.end(); } catch {}
+    }
   }
 
   /** Gera e transmite um arquivo .zip em tempo real (STORE + Data Descriptor UTF-8) sem usar espaço em disco. */
@@ -926,16 +1033,29 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
     });
 
     let aborted = false;
-    res.on('close', () => { aborted = true; });
+    const onStop = () => { aborted = true; };
+    res.on('close', onStop);
+    res.on('error', onStop);
+    req.on('aborted', onStop);
     const writeBuf = async (b) => {
-      if (aborted) return;
-      if (!res.write(b)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+      if (aborted || res.destroyed || res.writableEnded) { aborted = true; return; }
+      let ok = false;
+      try { ok = res.write(b); } catch { aborted = true; return; }
+      if (!ok) {
+        await new Promise((r) => {
+          const fin = () => { res.off('drain', fin); res.off('close', fin); res.off('error', fin); r(); };
+          res.once('drain', fin);
+          res.once('close', fin);
+          res.once('error', fin);
+        });
+      }
     };
 
     const central = [];
     let offsetZip = 0;
 
-    for (const item of infoArqs.arquivos) {
+    try {
+      for (const item of infoArqs.arquivos) {
       if (aborted) break;
       const nd = item.node;
       const nameBuf = Buffer.from(item.rel.replace(/\\/g, '/'), 'utf8');
@@ -992,19 +1112,26 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
       central.push(cde, nameBuf);
     }
 
-    if (!aborted) {
-      const cdOffset = offsetZip;
-      let cdSize = 0;
-      for (const b of central) { cdSize += b.length; await writeBuf(b); }
-      const count = Math.floor(central.length / 2);
-      const eocd = Buffer.alloc(22);
-      eocd.writeUInt32LE(0x06054b50, 0);
-      eocd.writeUInt16LE(count, 8);
-      eocd.writeUInt16LE(count, 10);
-      eocd.writeUInt32LE(cdSize >>> 0, 12);
-      eocd.writeUInt32LE(cdOffset >>> 0, 16);
-      await writeBuf(eocd);
-      res.end();
+      if (!aborted) {
+        const cdOffset = offsetZip;
+        let cdSize = 0;
+        for (const b of central) { cdSize += b.length; await writeBuf(b); }
+        const count = Math.floor(central.length / 2);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(count, 8);
+        eocd.writeUInt16LE(count, 10);
+        eocd.writeUInt32LE(cdSize >>> 0, 12);
+        eocd.writeUInt32LE(cdOffset >>> 0, 16);
+        await writeBuf(eocd);
+        if (!aborted && !res.destroyed && !res.writableEnded) {
+          try { res.end(); } catch {}
+        }
+      }
+    } finally {
+      res.off('close', onStop);
+      res.off('error', onStop);
+      req.off('aborted', onStop);
     }
   }
 }

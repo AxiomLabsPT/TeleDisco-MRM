@@ -35,6 +35,26 @@ function registrar(line) {
   try { fs.appendFileSync(arqRegistro, line + '\r\n'); } catch {}
 }
 
+function registrarCrash(tipo, err) {
+  const ts = new Date().toISOString();
+  const texto = (err && err.stack) ? err.stack : (err && err.message) ? err.message : String(err);
+  const bloco = `[${ts}] [${tipo}] ${texto}`;
+  registrar(bloco);
+  try { console.error(bloco); } catch {}
+}
+
+process.on('uncaughtException', (err) => {
+  registrarCrash('UNCAUGHT_EXCEPTION', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  registrarCrash('UNHANDLED_REJECTION', reason);
+});
+
+app.on('child-process-gone', (_e, details) => {
+  registrarCrash('CHILD_PROCESS_GONE', JSON.stringify(details || {}));
+});
+
 function loadConfig() {
   let raw = {};
   try { raw = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') registrar('config.json ilegível: ' + e.message); }
@@ -81,6 +101,12 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('render-process-gone', (_e, details) => {
+    registrarCrash('RENDER_PROCESS_GONE', JSON.stringify(details || {}));
+    if (!quitting && win && !win.isDestroyed()) {
+      try { win.reload(); } catch {}
+    }
+  });
   if (process.env.TELEDISCO_SHOT && !app.isPackaged) { // teste: salva print da janela e fecha
     win.webContents.on('did-finish-load', () => setTimeout(async () => {
       fs.writeFileSync(process.env.TELEDISCO_SHOT, (await win.webContents.capturePage()).toPNG());
@@ -355,6 +381,11 @@ ipcMain.handle('driveEscolherPastaUpload', wrap(async () => {
     properties: ['openDirectory'],
   });
   return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}));
+ipcMain.handle('abrirPastaLogs', wrap(() => {
+  try { if (!fs.existsSync(arqRegistro)) fs.writeFileSync(arqRegistro, ''); } catch {}
+  shell.showItemInFolder(arqRegistro);
+  return { path: arqRegistro };
 }));
 ipcMain.handle('conectarSteamToolkit', wrap(async (remoteDir) => {
   const r = await engine.bridge.conectarSteamToolkit(remoteDir);

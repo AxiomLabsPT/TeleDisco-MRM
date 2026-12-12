@@ -785,7 +785,14 @@ class TelegramStorage {
     // O Windows lê só o começo de dezenas de arquivos para montar ícones/miniaturas: 1 pedaço por vez
     // até ficar claro que é uma leitura contínua (cópia/vídeo), aí baixa 4 em paralelo.
     let paralelo = 1, lidos = 0;
-    const launch = () => { while (pending.length < paralelo && next < offsets.length) { const o = offsets[next++]; pending.push({ o, p: this._trecho(part, o, state) }); } };
+    const launch = () => {
+      while (pending.length < paralelo && next < offsets.length) {
+        const o = offsets[next++];
+        const p = this._trecho(part, o, state);
+        p.catch(() => {}); // evita unhandledRejection caso o leitor cancele ou outro trecho falhe antes
+        pending.push({ o, p });
+      }
+    };
     launch();
     while (pending.length) {
       const { o, p } = pending.shift();

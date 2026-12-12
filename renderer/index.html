@@ -1129,9 +1129,12 @@
 
     <!-- Registro -->
     <section id="telaRegistro" class="tela oculto">
-      <div class="topo-secao">
-        <h1>Registro de atividades</h1>
-        <p class="sub">Eventos técnicos e diagnóstico em tempo real.</p>
+      <div class="topo-secao topo-com-acao">
+        <div>
+          <h1>Registro de atividades</h1>
+          <p class="sub">Eventos técnicos e diagnóstico em tempo real (salvo em <code>registro.log</code>).</p>
+        </div>
+        <button type="button" class="sec" id="btAbrirPastaLogs">📄 Abrir arquivo de logs</button>
       </div>
       <pre id="log" class="log"></pre>
     </section>
