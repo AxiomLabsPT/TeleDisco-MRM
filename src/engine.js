@@ -45,10 +45,11 @@ class Engine {
    * @param {(cfg:object)=>void} o.saveConfig  persiste config (segredos já cifrados pelo main)
    * @param {object} o.config   config atual {apiId, apiHash, session, channel, letter, cacheSizeGB, lastBackupMsgId}
    */
-  constructor({ dataDir, legacyDataDir, rclonePath, cloudflaredPath, config, saveConfig, log, onState, trashItem }) {
+  constructor({ dataDir, legacyDataDir, rclonePath, cloudflaredPath, torPath, config, saveConfig, log, onState, trashItem }) {
     this.dataDir = dataDir;
     this.legacyDataDir = legacyDataDir || null;
     this.cloudflaredPath = cloudflaredPath || null;
+    this.torPath = torPath || null;
     this.config = config || {};
     this.saveConfig = saveConfig || (() => {});
     this.logLines = [];
@@ -73,7 +74,7 @@ class Engine {
     this._backingUp = false;
     this.index.onChange = () => { this._scheduleBackup(); this._emit(); };
     this.pastas = new Pastas(this);
-    this.partilha = new GerenciadorPartilha({ engine: this, dataDir, cloudflaredPath: this.cloudflaredPath });
+    this.partilha = new GerenciadorPartilha({ engine: this, dataDir, cloudflaredPath: this.cloudflaredPath, torPath: this.torPath });
     this.pastaSync = new PastaSyncManager({ engine: this, trashItem });
     this.bridge = new BridgeServer({ engine: this });
     this._limparTempOrfaos().catch(() => {});

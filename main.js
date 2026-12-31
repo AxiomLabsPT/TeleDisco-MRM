@@ -20,6 +20,7 @@ const legacyDataDir = installedDataDir !== dataDir ? installedDataDir : null;
 const configFile = path.join(dataDir, 'config.json');
 const rclonePath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone.exe') : path.join(__dirname, 'vendor', 'rclone.exe');
 const cloudflaredPath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'cloudflared.exe') : path.join(__dirname, 'vendor', 'cloudflared.exe');
+const torPath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'tor', 'tor.exe') : path.join(__dirname, 'vendor', 'tor', 'tor.exe');
 const iconPath = path.join(__dirname, 'assets', 'icon.ico');
 const winfspMsi = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'winfsp.msi') : path.join(__dirname, 'vendor', 'winfsp.msi');
 
@@ -184,7 +185,7 @@ app.whenReady().then(async () => {
   app.setAppUserModelId('mrm.teledisco');
   config = loadConfig();
   engine = new Engine({
-    dataDir, legacyDataDir: legacyDataDir && legacyDataDir !== dataDir ? legacyDataDir : null, rclonePath, cloudflaredPath, config,
+    dataDir, legacyDataDir: legacyDataDir && legacyDataDir !== dataDir ? legacyDataDir : null, rclonePath, cloudflaredPath, torPath, config,
     saveConfig: (c) => { config = c; saveConfig(c); },
     log: (line) => { console.log(line); registrar(line); },
     onState: (s) => { send('estado', s); updateTray(s); },

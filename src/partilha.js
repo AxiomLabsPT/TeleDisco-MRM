@@ -87,10 +87,11 @@ class GerenciadorPartilha {
    * @param {string} o.dataDir
    * @param {string} o.cloudflaredPath
    */
-  constructor({ engine, dataDir, cloudflaredPath }) {
+  constructor({ engine, dataDir, cloudflaredPath, torPath }) {
     this.e = engine;
     this.dataDir = dataDir;
     this.cloudflaredPath = cloudflaredPath;
+    this.torPath = torPath;
     this.arqStore = path.join(dataDir, 'partilhas.json');
     this.partilhas = new Map(); // id -> share
     this._carregar();
@@ -299,7 +300,7 @@ class GerenciadorPartilha {
   }
 
   setTunnelConfig({ modo, cfToken, cfPublicUrl }) {
-    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'local'];
+    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'tor', 'local'];
     this.e.config.tunnelModo = modos.includes(modo) ? modo : 'auto';
     if (cfToken !== undefined) this.e.config.cfToken = String(cfToken || '').trim();
     if (cfPublicUrl !== undefined) {
@@ -481,6 +482,89 @@ class GerenciadorPartilha {
     });
   }
 
+  async _tentarTorOnion() {
+    const torExe = this.torPath && fs.existsSync(this.torPath) ? this.torPath : null;
+    if (!torExe) {
+      this.log('Tor (tor.exe) não encontrado em vendor/tor.');
+      return null;
+    }
+    const torBase = path.join(this.dataDir, 'tor-onion');
+    const torData = path.join(torBase, 'data');
+    const hsDir = path.join(torBase, 'hidden_service');
+    fs.mkdirSync(torBase, { recursive: true });
+    const torrc = path.join(torBase, 'torrc');
+    const q = (p) => `"${String(p).replace(/\\/g, '\\\\')}"`;
+    fs.writeFileSync(torrc, [
+      `DataDirectory ${q(torData)}`,
+      'SocksPort 0',
+      `HiddenServiceDir ${q(hsDir)}`,
+      'HiddenServiceVersion 3',
+      `HiddenServicePort 80 127.0.0.1:${this.port}`,
+    ].join('\r\n'), 'utf8');
+
+    return new Promise((resolve) => {
+      let proc;
+      try {
+        proc = spawn(torExe, ['-f', torrc], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (e) {
+        this.log('Erro ao iniciar Tor:', e.message);
+        return resolve(null);
+      }
+
+      let terminado = false;
+      let lastLogs = '';
+      const concluir = (res) => {
+        if (terminado) return;
+        terminado = true;
+        clearTimeout(timer);
+        if (!res) { try { proc.kill(); } catch {} }
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        this.log('Tor demorou demais para conectar (Bootstrapped).' + (lastLogs ? ' ' + lastLogs.slice(-220) : ''));
+        concluir(null);
+      }, 45000);
+
+      const onOut = (chunk) => {
+        const txt = chunk.toString('utf8');
+        lastLogs = (lastLogs + txt).slice(-1200);
+        if (/Bootstrapped 100%/i.test(txt) && !terminado) {
+          const hostFile = path.join(hsDir, 'hostname');
+          let onion = '';
+          try { onion = fs.readFileSync(hostFile, 'utf8').trim(); } catch {}
+          if (onion && onion.endsWith('.onion')) {
+            concluir({
+              url: `http://${onion}`,
+              provider: 'tor',
+              proc,
+              close: () => { try { proc.kill(); } catch {} },
+            });
+          } else {
+            this.log('Tor conectou, mas não gerou endereço .onion.');
+            concluir(null);
+          }
+        }
+      };
+
+      if (proc.stdout) { proc.stdout.on('data', onOut); proc.stdout.on('error', () => {}); }
+      if (proc.stderr) { proc.stderr.on('data', onOut); proc.stderr.on('error', () => {}); }
+      proc.on('error', (err) => { this.log('Erro no processo Tor:', err.message); concluir(null); });
+      proc.on('exit', (code) => {
+        if (!terminado) {
+          this.log(`Tor encerrou antes de conectar (código ${code}): ${lastLogs.slice(-300)}`);
+          concluir(null);
+        } else if (this.tunnelProc === proc) {
+          this.tunnelProc = null;
+          this.tunnelUrl = null;
+          this.tunnelProvider = null;
+          this.tunnelStatus = 'parado';
+          this.e._emit();
+        }
+      });
+    });
+  }
+
   async garantirTunel(forcar = false) {
     await this._garantirServidorHttp();
     const modo = this.e.config.tunnelModo || 'auto';
@@ -504,7 +588,9 @@ class GerenciadorPartilha {
       this.e._emit();
 
       let res = null;
-      if (modo === 'cf_token') {
+      if (modo === 'tor') {
+        res = await this._tentarTorOnion();
+      } else if (modo === 'cf_token') {
         const tok = this.e.config.cfToken || '';
         const pub = this.e.config.cfPublicUrl || '';
         if (!tok || !pub) {
@@ -543,7 +629,9 @@ class GerenciadorPartilha {
       this.tunnelStatus = 'erro';
       this.tunnelErro = modo === 'cf_token'
         ? 'Não foi possível ligar o túnel Cloudflare com esse Token/URL.'
-        : 'A Cloudflare (trycloudflare.com) não respondeu no DNS neste momento. Use o Passe TeleDisco (via Telegram, 100% privado), Rede Local ou um Token Cloudflare próprio.';
+        : modo === 'tor'
+          ? 'Não foi possível ligar o Modo Cebola (Tor). Verifique se a sua rede não bloqueia a rede Tor.'
+          : 'A Cloudflare (trycloudflare.com) não respondeu no DNS neste momento. Use o Modo Cebola (Tor), Passe TeleDisco (via Telegram) ou Rede Local.';
       this.log('Túnel público indisponível; mantendo apenas link local (sem expor IP público).');
       this.e._emit();
       return null;

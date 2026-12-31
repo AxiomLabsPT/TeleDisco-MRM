@@ -1204,12 +1204,18 @@ function renderPartilha(pt) {
   const bTun = $('badgeStatusTunel');
   if (bTun) {
     if (pt.tunnelStatus === 'ativo') {
-      const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
-        : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
-        : 'Cloudflare';
-      bTun.className = 'badge-enc';
-      bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
-      bTun.title = pt.tunnelUrl || '';
+      if (pt.tunnelProvider === 'tor') {
+        bTun.className = 'badge-enc';
+        bTun.textContent = '🧅 Modo Cebola Tor (.onion)';
+        bTun.title = pt.tunnelUrl || '';
+      } else {
+        const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
+          : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
+          : 'Cloudflare';
+        bTun.className = 'badge-enc';
+        bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
+        bTun.title = pt.tunnelUrl || '';
+      }
     }
     else if (pt.tunnelStatus === 'iniciando') { bTun.className = 'badge-parcial'; bTun.textContent = '🟡 Conectando túnel P2P...'; }
     else if (pt.tunnelStatus === 'local') { bTun.className = 'badge-normal'; bTun.textContent = '🔒 Apenas Rede Local'; }
@@ -1227,6 +1233,7 @@ function renderPartilha(pt) {
     ultimoTunnelModoAplicado = pt.tunnelModo;
     selModoTun.value = pt.tunnelModo;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
+    if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', pt.tunnelModo !== 'tor');
   }
   if ($('inpCfTunnelUrl') && document.activeElement !== $('inpCfTunnelUrl') && !$('inpCfTunnelUrl').value && pt.cfPublicUrl) {
     $('inpCfTunnelUrl').value = pt.cfPublicUrl;
@@ -1300,7 +1307,8 @@ function renderPartilha(pt) {
     if (s.modo === 'web') {
       if (s.urlPublica) {
         const bPub = document.createElement('button');
-        bPub.type = 'button'; bPub.className = 'prim'; bPub.textContent = 'Copiar Link Público (HTTPS)';
+        bPub.type = 'button'; bPub.className = 'prim';
+        bPub.textContent = s.urlPublica.includes('.onion') ? 'Copiar Link Cebola (.onion)' : 'Copiar Link Público (HTTPS)';
         bPub.onclick = async () => { await navigator.clipboard.writeText(s.urlPublica); toast('Link público copiado!'); };
         acoes.appendChild(bPub);
       }
@@ -2586,6 +2594,7 @@ if ($('selModoTunelPartilha')) {
   $('selModoTunelPartilha').onchange = () => {
     const v = $('selModoTunelPartilha').value;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', v !== 'cf_token');
+    if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', v !== 'tor');
   };
 }
 if ($('btCopiarCfLocalService')) {

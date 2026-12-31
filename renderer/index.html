@@ -555,6 +555,7 @@
           <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P (privacidade máxima — sem expor IP)
             <select id="selModoTunelPartilha">
               <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
+              <option value="tor">🧅 Modo Cebola / Tor (.onion — mais seguro, pode reduzir velocidade)</option>
               <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
               <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
               <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
@@ -562,6 +563,10 @@
             </select>
           </label>
           <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar modo</button>
+        </div>
+
+        <div class="oculto" id="boxTorOnionPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(155,89,182,0.1);border:1px solid rgba(155,89,182,0.35)">
+          <p class="dica" style="margin:0;color:var(--texto)"><b>🧅 Modo Cebola (Tor) selecionado (desligado por padrão):</b> oculta <b>100% do seu IP público</b> sem precisar de domínio ou conta, mas <b>pode reduzir a velocidade</b> da transferência. Quem abrir o link <code>.onion</code> deve usar o <b>Tor Browser</b> (ou janela Tor do Brave). Para velocidade máxima entre amigos de confiança, pode voltar para Rede Local ou Cloudflare.</p>
         </div>
 
         <div class="oculto" id="boxCfTokenPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
