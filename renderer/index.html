@@ -554,8 +554,7 @@
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
           <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P (privacidade máxima — sem expor IP)
             <select id="selModoTunelPartilha">
-              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2 → Relay)</option>
-              <option value="relay">Relay Oficial (HTTPS sem expor IP)</option>
+              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
               <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
               <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
               <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
@@ -563,13 +562,6 @@
             </select>
           </label>
           <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar modo</button>
-        </div>
-
-        <div class="oculto" id="boxRelayPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
-          <label style="margin:0">URL do servidor Relay oficial (HTTPS)
-            <input id="inpRelayUrl" type="url" placeholder="https://teledisco-relay.onrender.com">
-          </label>
-          <p class="dica" style="margin:6px 0 0">O código do servidor Relay já está na pasta <code>relay-oficial</code> do projeto. Publicado uma vez (ex.: Render/Railway/VPS), oculta 100% do IP dos utilizadores sem configuração extra.</p>
         </div>
 
         <div class="oculto" id="boxCfTokenPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">

@@ -1206,7 +1206,6 @@ function renderPartilha(pt) {
     if (pt.tunnelStatus === 'ativo') {
       const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
         : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
-        : pt.tunnelProvider === 'relay' ? 'Relay Oficial'
         : 'Cloudflare';
       bTun.className = 'badge-enc';
       bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
@@ -1228,13 +1227,9 @@ function renderPartilha(pt) {
     ultimoTunnelModoAplicado = pt.tunnelModo;
     selModoTun.value = pt.tunnelModo;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
-    if ($('boxRelayPartilha')) $('boxRelayPartilha').classList.toggle('oculto', pt.tunnelModo !== 'relay');
   }
   if ($('inpCfTunnelUrl') && document.activeElement !== $('inpCfTunnelUrl') && !$('inpCfTunnelUrl').value && pt.cfPublicUrl) {
     $('inpCfTunnelUrl').value = pt.cfPublicUrl;
-  }
-  if ($('inpRelayUrl') && document.activeElement !== $('inpRelayUrl') && !$('inpRelayUrl').value && pt.relayUrl) {
-    $('inpRelayUrl').value = pt.relayUrl;
   }
   const localSvc = `http://127.0.0.1:${pt.port || 53094}`;
   if ($('lblCfLocalService')) $('lblCfLocalService').textContent = localSvc;
@@ -2591,7 +2586,6 @@ if ($('selModoTunelPartilha')) {
   $('selModoTunelPartilha').onchange = () => {
     const v = $('selModoTunelPartilha').value;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', v !== 'cf_token');
-    if ($('boxRelayPartilha')) $('boxRelayPartilha').classList.toggle('oculto', v !== 'relay');
   };
 }
 if ($('btCopiarCfLocalService')) {
@@ -2615,9 +2609,6 @@ if ($('btSalvarModoTunel')) {
       const u = $('inpCfTunnelUrl')?.value.trim();
       if (tk) payload.cfToken = tk;
       if (u !== undefined) payload.cfPublicUrl = u;
-    } else if (modo === 'relay') {
-      const r = $('inpRelayUrl')?.value.trim();
-      if (r !== undefined) payload.relayUrl = r;
     }
     const ok = await chamar($('btSalvarModoTunel'), 'partilhaConfigTunel', payload);
     if (ok) {

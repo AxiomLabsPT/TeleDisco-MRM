@@ -15,7 +15,6 @@ const { validarChave, criarTransformCripto } = require('./cripto');
 const { PART_SIZE } = require('./webdav');
 const E2E_CLIENT_JS = require('./p2p-e2e-client');
 
-const DEFAULT_RELAY_URL = process.env.TELEDISCO_RELAY_URL || '';
 const PREFERRED_P2P_PORT = 53094;
 const TORRENT_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
@@ -173,7 +172,6 @@ class GerenciadorPartilha {
       tunnelModo: this.e.config.tunnelModo || 'auto',
       cfPublicUrl: this.e.config.cfPublicUrl || '',
       temCfToken: !!this.e.config.cfToken,
-      relayUrl: this.e.config.relayUrl || DEFAULT_RELAY_URL,
       tunnelErro: this.tunnelErro,
       port: this.port,
       ativas: lista,
@@ -300,17 +298,13 @@ class GerenciadorPartilha {
     });
   }
 
-  setTunnelConfig({ modo, cfToken, cfPublicUrl, relayUrl }) {
-    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'relay', 'local'];
+  setTunnelConfig({ modo, cfToken, cfPublicUrl }) {
+    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'local'];
     this.e.config.tunnelModo = modos.includes(modo) ? modo : 'auto';
     if (cfToken !== undefined) this.e.config.cfToken = String(cfToken || '').trim();
     if (cfPublicUrl !== undefined) {
       const u = String(cfPublicUrl || '').trim().replace(/\/+$/, '');
       this.e.config.cfPublicUrl = u && /^https:\/\//i.test(u) ? u : '';
-    }
-    if (relayUrl !== undefined) {
-      const r = String(relayUrl || '').trim().replace(/\/+$/, '');
-      this.e.config.relayUrl = r && /^https?:\/\//i.test(r) ? r : '';
     }
     this.e.saveConfig(this.e.config);
     this._pararTunelAtual();
@@ -487,124 +481,6 @@ class GerenciadorPartilha {
     });
   }
 
-  async _tentarRelay(baseUrl) {
-    const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(clean)) return null;
-    let WebSocket;
-    try { WebSocket = require('ws'); } catch { return null; }
-
-    const hostId = crypto.randomBytes(9).toString('base64url');
-    const wsUrl = clean.replace(/^http/i, 'ws') + `/_td_host?id=${hostId}`;
-
-    return new Promise((resolve) => {
-      let ws;
-      try { ws = new WebSocket(wsUrl, { handshakeTimeout: 10000 }); }
-      catch (e) { this.log('Erro ao abrir Relay:', e.message); return resolve(null); }
-
-      let terminado = false;
-      const reqs = new Map();
-      const concluir = (res) => {
-        if (terminado) return;
-        terminado = true;
-        clearTimeout(timer);
-        if (!res) { try { ws.terminate(); } catch {} }
-        resolve(res);
-      };
-      const timer = setTimeout(() => {
-        this.log('Relay oficial não respondeu a tempo.');
-        concluir(null);
-      }, 12000);
-
-      ws.on('open', () => {
-        const publicBase = `${clean}/h/${hostId}`;
-        concluir({
-          url: publicBase,
-          provider: 'relay',
-          proc: null,
-          close: () => {
-            for (const r of reqs.values()) { try { r.destroy(); } catch {} }
-            reqs.clear();
-            try { ws.close(); } catch {}
-          },
-        });
-      });
-
-      ws.on('message', (raw) => {
-        let msg;
-        try { msg = JSON.parse(raw.toString('utf8')); } catch { return; }
-        if (msg.type === 'abort' && msg.rid) {
-          const r = reqs.get(msg.rid);
-          if (r) { reqs.delete(msg.rid); try { r.destroy(); } catch {} }
-          return;
-        }
-        if (msg.type !== 'req' || !msg.rid) return;
-
-        const ridBuf = Buffer.from(String(msg.rid), 'ascii');
-        const reqLocal = http.request({
-          host: '127.0.0.1',
-          port: this.port,
-          path: msg.url || '/',
-          method: msg.method || 'GET',
-          headers: { ...(msg.headers || {}), 'x-td-prefix': `/h/${hostId}` },
-        }, (resLocal) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify({ type: 'head', rid: msg.rid, status: resLocal.statusCode, headers: resLocal.headers })); } catch {}
-          }
-          resLocal.on('data', (chunk) => {
-            if (ws.readyState !== WebSocket.OPEN) { resLocal.destroy(); return; }
-            const frame = Buffer.allocUnsafe(1 + ridBuf.length + chunk.length);
-            frame[0] = ridBuf.length;
-            ridBuf.copy(frame, 1);
-            chunk.copy(frame, 1 + ridBuf.length);
-            try { ws.send(frame, { binary: true }); } catch {}
-          });
-          resLocal.on('end', () => {
-            reqs.delete(msg.rid);
-            if (ws.readyState === WebSocket.OPEN) {
-              try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
-            }
-          });
-          resLocal.on('error', () => {
-            reqs.delete(msg.rid);
-            if (ws.readyState === WebSocket.OPEN) {
-              try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
-            }
-          });
-        });
-        reqs.set(msg.rid, reqLocal);
-        reqLocal.on('error', () => {
-          reqs.delete(msg.rid);
-          if (ws.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
-          }
-        });
-        if (msg.bodyB64) {
-          try { reqLocal.write(Buffer.from(msg.bodyB64, 'base64')); } catch {}
-        }
-        reqLocal.end();
-      });
-
-      ws.on('error', (err) => {
-        this.log('Erro no Relay:', err.message);
-        concluir(null);
-      });
-      ws.on('close', () => {
-        for (const r of reqs.values()) { try { r.destroy(); } catch {} }
-        reqs.clear();
-        if (!terminado) return concluir(null);
-        if (this.tunnelProvider === 'relay' && this.tunnelUrl === `${clean}/h/${hostId}`) {
-          this.tunnelUrl = null;
-          this.tunnelProvider = null;
-          this.tunnelClose = null;
-          this.tunnelStatus = 'parado';
-          this.e._emit();
-          const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
-          if (temWebAtiva) setTimeout(() => this.garantirTunel().catch(() => {}), 3000);
-        }
-      });
-    });
-  }
-
   async garantirTunel(forcar = false) {
     await this._garantirServidorHttp();
     const modo = this.e.config.tunnelModo || 'auto';
@@ -627,17 +503,8 @@ class GerenciadorPartilha {
       this.tunnelErro = '';
       this.e._emit();
 
-      const relayAlvo = this.e.config.relayUrl || DEFAULT_RELAY_URL;
       let res = null;
-      if (modo === 'relay') {
-        if (!relayAlvo) {
-          this.tunnelStatus = 'erro';
-          this.tunnelErro = 'Informe a URL do servidor Relay oficial (ex.: https://teledisco-relay.onrender.com) nas opções acima.';
-          this.e._emit();
-          return null;
-        }
-        res = await this._tentarRelay(relayAlvo);
-      } else if (modo === 'cf_token') {
+      if (modo === 'cf_token') {
         const tok = this.e.config.cfToken || '';
         const pub = this.e.config.cfPublicUrl || '';
         if (!tok || !pub) {
@@ -653,14 +520,11 @@ class GerenciadorPartilha {
         res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
         if (res) res.provider = 'cf_http2';
       } else {
-        // 'auto': Cloudflare QUIC -> Cloudflare HTTP/2 -> Relay oficial (se configurado)
+        // 'auto': Cloudflare QUIC -> Cloudflare HTTP/2 (100% sem expor IP público)
         res = await this._tentarCloudflare();
         if (!res) {
           res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
           if (res) res.provider = 'cf_http2';
-        }
-        if (!res && relayAlvo) {
-          res = await this._tentarRelay(relayAlvo);
         }
       }
 
