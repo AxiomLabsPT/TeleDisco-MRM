@@ -521,6 +521,10 @@ ipcMain.handle('receberTorrent', wrap((o) => {
   const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Torrents');
   return engine.partilha.receberTorrent({ ...o, pastaLocal: o?.pastaLocal || pastaPadrao });
 }));
+ipcMain.handle('receberOnion', wrap((o) => {
+  const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Cebola');
+  return engine.partilha.receberOnion({ ...o, pastaLocal: o?.pastaLocal || pastaPadrao });
+}));
 
 ipcMain.handle('escolherArquivosEnc', wrap(async () => {
   const r = await dialog.showOpenDialog(win, {

@@ -1,5 +1,5 @@
 #define AppName "TeleDisco MRM"
-#define AppVersion "1.1.9"
+#define AppVersion "1.2.0"
 #define AppPublisher "FrameForge-Beta / TheKillerMRM"
 #define AppExeName "TeleDisco MRM.exe"
 
@@ -14,13 +14,13 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64
-OutputDir=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\releases-v1.1.9
+OutputDir=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\releases-v1.2.0
 OutputBaseFilename=TeleDisco-MRM-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 Uninstallable=yes
-SetupIconFile=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\v0.9.2-portatil\resources\icon.ico
+SetupIconFile=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\v1.1.0-fonte\assets\icon.ico
 
 [Tasks]
 Name: "desktopicon"; Description: "Criar um atalho na área de trabalho"; GroupDescription: "Atalhos:"

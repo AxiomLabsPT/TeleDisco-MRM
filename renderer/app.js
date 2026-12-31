@@ -1234,6 +1234,8 @@ function renderPartilha(pt) {
     selModoTun.value = pt.tunnelModo;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
     if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', pt.tunnelModo !== 'tor');
+    if ($('boxIpv6Partilha')) $('boxIpv6Partilha').classList.toggle('oculto', pt.tunnelModo !== 'ipv6');
+    if ($('boxLocalTunnelPartilha')) $('boxLocalTunnelPartilha').classList.toggle('oculto', pt.tunnelModo !== 'localtunnel');
   }
   if ($('inpCfTunnelUrl') && document.activeElement !== $('inpCfTunnelUrl') && !$('inpCfTunnelUrl').value && pt.cfPublicUrl) {
     $('inpCfTunnelUrl').value = pt.cfPublicUrl;
@@ -1396,6 +1398,17 @@ if ($('btBaixarTorrentAmigo')) $('btBaixarTorrentAmigo').onclick = async () => {
   const r = await chamar($('btBaixarTorrentAmigo'), 'receberTorrent', { fonte, pastaLocal });
   if (r) {
     toast(`Torrent baixado! "${r.nome}" salvo em ${r.pasta}`);
+    api.abrirPastaLocal(r.pasta);
+  }
+};
+if ($('btBaixarOnionAmigo')) $('btBaixarOnionAmigo').onclick = async () => {
+  const url = $('inpOnionReceber')?.value.trim();
+  if (!url) return toast('Cole um link .onion para baixar.', true);
+  const pin = $('inpOnionPinReceber')?.value.trim() || '';
+  const pastaLocal = $('inpPastaReceberPc')?.value.trim() || '';
+  const r = await chamar($('btBaixarOnionAmigo'), 'receberOnion', { url, pin, pastaLocal });
+  if (r) {
+    toast(`Baixado via Tor! "${r.nome}" salvo em ${r.pasta}`);
     api.abrirPastaLocal(r.pasta);
   }
 };
@@ -2595,6 +2608,8 @@ if ($('selModoTunelPartilha')) {
     const v = $('selModoTunelPartilha').value;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', v !== 'cf_token');
     if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', v !== 'tor');
+    if ($('boxIpv6Partilha')) $('boxIpv6Partilha').classList.toggle('oculto', v !== 'ipv6');
+    if ($('boxLocalTunnelPartilha')) $('boxLocalTunnelPartilha').classList.toggle('oculto', v !== 'localtunnel');
   };
 }
 if ($('btCopiarCfLocalService')) {

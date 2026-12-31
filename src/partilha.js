@@ -3,6 +3,7 @@
 // Link Direto Web (Cloudflare Quick Tunnel + Rede Local + Streaming ZIP) e Passe TeleDisco (.tdshare offline do remetente).
 const http = require('http');
 const https = require('https');
+const net = require('net');
 const dns = require('dns');
 const fs = require('fs');
 const path = require('path');
@@ -108,6 +109,8 @@ class GerenciadorPartilha {
     this._sessoesDownload = new Map(); // ip:id -> timestamp (evita contar múltiplos Range requests como vários downloads)
     this._wtClient = null;
     this._torrentsAtivos = new Map(); // id -> WebTorrent.Torrent
+    this._torClient = null;
+    this._torClientPromise = null;
     this._tLimpeza = setInterval(() => this._verificarExpiradas().catch(() => {}), 30 * 1000);
   }
 
@@ -286,21 +289,30 @@ class GerenciadorPartilha {
           }
           reject(err);
         };
-        srv.once('error', onListenErr);
-        srv.listen(porta, '0.0.0.0', () => {
-          srv.removeListener('error', onListenErr);
-          srv.on('error', (err) => this.log('Erro no servidor HTTP P2P:', err.message));
-          this.httpServer = srv;
-          this.port = srv.address().port;
-          resolve(this.port);
-        });
+        const iniciarListen = () => {
+          srv.once('error', onListenErr);
+          srv.listen({ port: porta, host: '::', ipv6Only: false }, () => {
+            srv.removeListener('error', onListenErr);
+            srv.on('error', (err) => this.log('Erro no servidor HTTP P2P:', err.message));
+            this.httpServer = srv;
+            this.port = srv.address().port;
+            resolve(this.port);
+          });
+        };
+        if (porta > 0 && permitirFallback) {
+          const probe = net.createServer();
+          probe.once('error', () => tentarOuvir(0, false));
+          probe.listen(porta, '0.0.0.0', () => probe.close(() => iniciarListen()));
+        } else {
+          iniciarListen();
+        }
       };
       tentarOuvir(PREFERRED_P2P_PORT, true);
     });
   }
 
   setTunnelConfig({ modo, cfToken, cfPublicUrl }) {
-    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'tor', 'local'];
+    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'tor', 'ipv6', 'localtunnel', 'local'];
     this.e.config.tunnelModo = modos.includes(modo) ? modo : 'auto';
     if (cfToken !== undefined) this.e.config.cfToken = String(cfToken || '').trim();
     if (cfPublicUrl !== undefined) {
@@ -565,6 +577,76 @@ class GerenciadorPartilha {
     });
   }
 
+  _obterIpv6PublicoLocal() {
+    const ifs = os.networkInterfaces();
+    const candidatos = [];
+    for (const lista of Object.values(ifs)) {
+      for (const info of (lista || [])) {
+        if (info.internal || info.family !== 'IPv6') continue;
+        const addr = String(info.address || '').split('%')[0];
+        if (!addr || addr === '::1') continue;
+        const low = addr.toLowerCase();
+        if (low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd')) continue;
+        candidatos.push(addr);
+      }
+    }
+    return candidatos[0] || null;
+  }
+
+  async _tentarIpv6Direto() {
+    const ipv6 = this._obterIpv6PublicoLocal();
+    if (!ipv6) return null;
+    const baseUrl = `http://[${ipv6}]:${this.port}`;
+    const ok = await new Promise((resolve) => {
+      const req = http.get(`${baseUrl}/__ping`, { timeout: 4000 }, (res) => {
+        const c = [];
+        res.on('data', (d) => c.push(d));
+        res.on('end', () => resolve(res.statusCode === 200 && Buffer.concat(c).toString('utf8').includes('TELE_P2P_OK')));
+      });
+      req.on('error', () => resolve(false));
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+    });
+    if (!ok) return null;
+    return {
+      url: baseUrl,
+      provider: 'ipv6',
+      proc: null,
+      close: () => {},
+    };
+  }
+
+  async _tentarLocalTunnel() {
+    let localtunnel;
+    try { localtunnel = require('localtunnel'); } catch { return null; }
+    try {
+      const tunnel = await localtunnel({ port: this.port });
+      if (!tunnel || !tunnel.url) {
+        try { tunnel?.close?.(); } catch {}
+        return null;
+      }
+      tunnel.on('error', (err) => {
+        this.log('Erro no LocalTunnel:', err?.message || err);
+      });
+      tunnel.on('close', () => {
+        if (this.tunnelUrl === tunnel.url) {
+          this.tunnelUrl = null;
+          this.tunnelProvider = null;
+          this.tunnelStatus = 'parado';
+          this.e._emit();
+        }
+      });
+      return {
+        url: tunnel.url,
+        provider: 'localtunnel',
+        proc: null,
+        close: () => { try { tunnel.close(); } catch {} },
+      };
+    } catch (e) {
+      this.log('Falha ao iniciar LocalTunnel:', e?.message || e);
+      return null;
+    }
+  }
+
   async garantirTunel(forcar = false) {
     await this._garantirServidorHttp();
     const modo = this.e.config.tunnelModo || 'auto';
@@ -590,6 +672,10 @@ class GerenciadorPartilha {
       let res = null;
       if (modo === 'tor') {
         res = await this._tentarTorOnion();
+      } else if (modo === 'ipv6') {
+        res = await this._tentarIpv6Direto();
+      } else if (modo === 'localtunnel') {
+        res = await this._tentarLocalTunnel();
       } else if (modo === 'cf_token') {
         const tok = this.e.config.cfToken || '';
         const pub = this.e.config.cfPublicUrl || '';
@@ -631,7 +717,11 @@ class GerenciadorPartilha {
         ? 'Não foi possível ligar o túnel Cloudflare com esse Token/URL.'
         : modo === 'tor'
           ? 'Não foi possível ligar o Modo Cebola (Tor). Verifique se a sua rede não bloqueia a rede Tor.'
-          : 'A Cloudflare (trycloudflare.com) não respondeu no DNS neste momento. Use o Modo Cebola (Tor), Passe TeleDisco (via Telegram) ou Rede Local.';
+          : modo === 'ipv6'
+            ? 'Nenhum endereço IPv6 público acessível foi encontrado neste computador/rede.'
+            : modo === 'localtunnel'
+              ? 'Não foi possível ligar ao LocalTunnel neste momento.'
+              : 'A Cloudflare (trycloudflare.com) não respondeu no DNS neste momento. Use o Modo Cebola (Tor), IPv6 Direto, LocalTunnel, Passe TeleDisco ou Rede Local.';
       this.log('Túnel público indisponível; mantendo apenas link local (sem expor IP público).');
       this.e._emit();
       return null;
@@ -1217,6 +1307,312 @@ class GerenciadorPartilha {
     }
   }
 
+  _portaLivreLocal() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = addr && typeof addr === 'object' ? addr.port : 0;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async _garantirTorCliente() {
+    if (this._torClient && this._torClient.proc && !this._torClient.proc.killed && this._torClient.proc.exitCode === null) {
+      return this._torClient.port;
+    }
+    if (this._torClientPromise) return this._torClientPromise;
+
+    this._torClientPromise = (async () => {
+      const torExe = this.torPath && fs.existsSync(this.torPath) ? this.torPath : null;
+      if (!torExe) throw new Error('Tor (tor.exe) não encontrado em vendor/tor.');
+
+      const socksPort = await this._portaLivreLocal();
+      if (!socksPort) throw new Error('Não foi possível alocar porta local para o cliente Tor.');
+
+      const torBase = path.join(this.dataDir, 'tor-client');
+      const torData = path.join(torBase, 'data');
+      fs.mkdirSync(torBase, { recursive: true });
+      const torrc = path.join(torBase, 'torrc');
+      const q = (p) => `"${String(p).replace(/\\/g, '\\\\')}"`;
+      fs.writeFileSync(torrc, [
+        `DataDirectory ${q(torData)}`,
+        `SocksPort 127.0.0.1:${socksPort}`,
+      ].join('\r\n'), 'utf8');
+
+      return new Promise((resolve, reject) => {
+        let proc;
+        try {
+          proc = spawn(torExe, ['-f', torrc], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        } catch (e) {
+          return reject(new Error(`Erro ao iniciar Tor: ${e.message}`));
+        }
+
+        let terminado = false;
+        let lastLogs = '';
+        const concluir = (err, portOk) => {
+          if (terminado) return;
+          terminado = true;
+          clearTimeout(timer);
+          if (err) {
+            try { proc.kill(); } catch {}
+            return reject(err);
+          }
+          this._torClient = { port: portOk, proc };
+          resolve(portOk);
+        };
+
+        const timer = setTimeout(() => {
+          concluir(new Error('O Tor demorou demais para conectar.' + (lastLogs ? ' ' + lastLogs.slice(-180) : '')));
+        }, 60000);
+
+        const onOut = (chunk) => {
+          const txt = chunk.toString('utf8');
+          lastLogs = (lastLogs + txt).slice(-1200);
+          if (/Bootstrapped 100%/i.test(txt) && !terminado) {
+            concluir(null, socksPort);
+          }
+        };
+
+        if (proc.stdout) { proc.stdout.on('data', onOut); proc.stdout.on('error', () => {}); }
+        if (proc.stderr) { proc.stderr.on('data', onOut); proc.stderr.on('error', () => {}); }
+        proc.on('error', (e) => concluir(new Error(`Falha ao executar Tor: ${e.message}`)));
+        proc.on('exit', (code) => {
+          if (this._torClient && this._torClient.proc === proc) this._torClient = null;
+          if (!terminado) concluir(new Error(`Tor encerrou antes de conectar (código ${code}).`));
+        });
+      });
+    })();
+
+    try {
+      return await this._torClientPromise;
+    } finally {
+      this._torClientPromise = null;
+    }
+  }
+
+  _httpTorRequest({ socksPort, urlStr, method = 'GET', headers = {}, body = null, timeoutMs = 60000 }) {
+    const { SocksClient } = require('socks');
+    const u = new URL(urlStr);
+    const mod = u.protocol === 'https:' ? https : http;
+    const destPort = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+
+    return new Promise((resolve, reject) => {
+      const req = mod.request({
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: destPort,
+        path: u.pathname + u.search,
+        method,
+        headers: {
+          Host: u.host,
+          'User-Agent': 'TeleDisco-MRM/1.2',
+          ...headers,
+        },
+        createConnection: (_opts, cb) => {
+          SocksClient.createConnection({
+            proxy: { host: '127.0.0.1', port: socksPort, type: 5 },
+            command: 'connect',
+            destination: { host: u.hostname, port: destPort },
+            timeout: timeoutMs,
+          }).then((info) => cb(null, info.socket)).catch((err) => cb(err));
+        },
+      }, (res) => resolve({ status: res.statusCode || 0, headers: res.headers, res, req }));
+
+      req.setTimeout(timeoutMs, () => req.destroy(new Error('Tempo esgotado ao comunicar com o endereço .onion.')));
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+
+  _lerCorpoHttp(res, maxBytes = 2 * 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      res.on('data', (c) => {
+        total += c.length;
+        if (total <= maxBytes) chunks.push(c);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', reject);
+    });
+  }
+
+  _nomeArquivoDeHeaders(headers, urlFallback) {
+    const cd = String(headers['content-disposition'] || '');
+    const mUtf = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+    if (mUtf) {
+      try { return path.basename(decodeURIComponent(mUtf[1].trim())); } catch {}
+    }
+    const mAscii = cd.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+    if (mAscii) {
+      const raw = (mAscii[1] || mAscii[2] || '').trim();
+      if (raw) return path.basename(raw);
+    }
+    try {
+      const u = new URL(urlFallback);
+      const base = path.basename(decodeURIComponent(u.pathname));
+      if (base && base !== 'dl' && base !== 'zip') return base;
+    } catch {}
+    return `partilha-onion-${Date.now()}.bin`;
+  }
+
+  _caminhoUnicoLocal(pasta, nome) {
+    const limpo = String(nome || 'arquivo.bin').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'arquivo.bin';
+    const ext = path.extname(limpo);
+    const stem = ext ? limpo.slice(0, -ext.length) : limpo;
+    let cand = path.join(pasta, limpo);
+    let idx = 1;
+    while (fs.existsSync(cand)) {
+      cand = path.join(pasta, `${stem} (${idx})${ext}`);
+      idx++;
+    }
+    return cand;
+  }
+
+  async receberOnion({ url, pin, pastaLocal }) {
+    let raw = String(url || '').trim();
+    if (!raw) throw new Error('Cole um link .onion para baixar.');
+    if (!/^https?:\/\//i.test(raw)) raw = 'http://' + raw;
+    let u;
+    try { u = new URL(raw); } catch { throw new Error('Link .onion inválido.'); }
+    if (!u.hostname.toLowerCase().endsWith('.onion')) {
+      throw new Error('O endereço informado não termina em .onion.');
+    }
+
+    const dest = pastaLocal || path.join(os.homedir(), 'Downloads', 'TeleDisco-Cebola');
+    fs.mkdirSync(dest, { recursive: true });
+
+    this._prog = { etapa: 'Conectando à rede Tor (Cebola)...', done: 0, total: 0 };
+    this.e._emit();
+
+    try {
+      const socksPort = await this._garantirTorCliente();
+      this._prog = { etapa: 'Acedendo ao endereço .onion...', done: 0, total: 0 };
+      this.e._emit();
+
+      let cookie = '';
+      let resp = await this._httpTorRequest({ socksPort, urlStr: u.origin + u.pathname + u.search });
+      let ctype = String(resp.headers['content-type'] || '').toLowerCase();
+
+      if (ctype.includes('text/html')) {
+        let html = await this._lerCorpoHttp(resp.res);
+        if (resp.status === 410 || /Link expirado ou revogado/i.test(html)) {
+          throw new Error('Esta partilha .onion expirou, foi revogada ou está indisponível.');
+        }
+
+        if (/\/unlock/i.test(html) && /name=["']pin["']/i.test(html)) {
+          const pinLimpo = String(pin || '').trim();
+          if (!pinLimpo) throw new Error('Esta partilha está protegida por PIN. Digite o PIN / senha e tente novamente.');
+          const mAct = html.match(/action=["']([^"']*\/unlock)["']/i);
+          const unlockUrl = mAct ? new URL(mAct[1], u.origin).toString() : `${u.origin}${u.pathname.replace(/\/$/, '')}/unlock`;
+          const body = new URLSearchParams({ pin: pinLimpo }).toString();
+
+          this._prog = { etapa: 'Verificando PIN na partilha .onion...', done: 0, total: 0 };
+          this.e._emit();
+
+          const rUnlock = await this._httpTorRequest({
+            socksPort,
+            urlStr: unlockUrl,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+            body,
+          });
+          await this._lerCorpoHttp(rUnlock.res).catch(() => '');
+
+          const setCookies = [].concat(rUnlock.headers['set-cookie'] || []);
+          const tdCookie = setCookies.map((c) => String(c).split(';')[0]).find((c) => c.startsWith('tdpin_'));
+          if (!tdCookie || (rUnlock.status !== 303 && rUnlock.status !== 302)) {
+            throw new Error('PIN ou senha incorreta.');
+          }
+          cookie = tdCookie;
+
+          resp = await this._httpTorRequest({
+            socksPort,
+            urlStr: u.origin + u.pathname + u.search,
+            headers: { Cookie: cookie },
+          });
+          ctype = String(resp.headers['content-type'] || '').toLowerCase();
+          if (ctype.includes('text/html')) html = await this._lerCorpoHttp(resp.res);
+        }
+
+        if (ctype.includes('text/html')) {
+          if (resp.status === 410 || /Link expirado ou revogado/i.test(html)) {
+            throw new Error('Esta partilha .onion expirou, foi revogada ou está indisponível.');
+          }
+          const mZip = html.match(/href=["']([^"']*\/s\/[^"']+\/zip[^"']*)["']/i);
+          const mDl = html.match(/href=["']([^"']*\/s\/[^"']+\/dl(?:\?[^"']*)?)["']/i);
+          const chosen = mZip ? mZip[1] : (mDl ? mDl[1] : null);
+          if (!chosen) {
+            throw new Error('Não foi possível localizar o link de download nesta página .onion.');
+          }
+          const dlUrl = new URL(chosen.replace(/&amp;/g, '&'), u.origin).toString();
+          resp = await this._httpTorRequest({
+            socksPort,
+            urlStr: dlUrl,
+            headers: cookie ? { Cookie: cookie } : {},
+            timeoutMs: 120000,
+          });
+        }
+      }
+
+      if (resp.status >= 400) {
+        resp.res.resume();
+        throw new Error(`Servidor .onion retornou erro HTTP ${resp.status}.`);
+      }
+
+      const nomeArq = this._nomeArquivoDeHeaders(resp.headers, u.toString());
+      const caminhoFinal = this._caminhoUnicoLocal(dest, nomeArq);
+      const tmpPath = `${caminhoFinal}.tdpart`;
+      const total = Number(resp.headers['content-length'] || 0) || 0;
+      let done = 0;
+      let lastEmit = 0;
+
+      this._prog = { etapa: `Baixando via Tor: ${path.basename(caminhoFinal)}`, done: 0, total };
+      this.e._emit();
+
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(tmpPath);
+        let finalizado = false;
+        const falhar = (err) => {
+          if (finalizado) return;
+          finalizado = true;
+          try { ws.destroy(); } catch {}
+          try { fs.unlinkSync(tmpPath); } catch {}
+          reject(err);
+        };
+        resp.res.on('data', (chunk) => {
+          done += chunk.length;
+          const agora = Date.now();
+          if (agora - lastEmit > 300) {
+            lastEmit = agora;
+            this._prog = { etapa: `Baixando via Tor: ${path.basename(caminhoFinal)}`, done, total };
+            this.e._emit();
+          }
+        });
+        resp.res.on('error', falhar);
+        ws.on('error', falhar);
+        ws.on('finish', () => {
+          if (finalizado) return;
+          finalizado = true;
+          resolve();
+        });
+        resp.res.pipe(ws);
+      });
+
+      fs.renameSync(tmpPath, caminhoFinal);
+      this.log(`Download .onion concluído: "${caminhoFinal}" (${done} bytes).`);
+      return { nome: path.basename(caminhoFinal), pasta: dest, caminho: caminhoFinal, bytes: done };
+    } finally {
+      this._prog = null;
+      this.e._emit();
+    }
+  }
+
   async revogar(id) {
     const s = this.partilhas.get(id);
     if (!s) return false;
@@ -1235,6 +1631,10 @@ class GerenciadorPartilha {
   async shutdown() {
     clearInterval(this._tLimpeza);
     this._pararTunelAtual();
+    if (this._torClient && this._torClient.proc) {
+      try { this._torClient.proc.kill(); } catch {}
+      this._torClient = null;
+    }
     if (this._wtClient) {
       await new Promise((r) => { try { this._wtClient.destroy(() => r()); } catch { r(); } });
       this._wtClient = null;

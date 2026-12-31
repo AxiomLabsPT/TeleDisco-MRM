@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('api', {
   salvarArquivoTorrent: call('salvarArquivoTorrent'),
   escolherArquivoTorrent: call('escolherArquivoTorrent'),
   receberTorrent: call('receberTorrent'),
+  receberOnion: call('receberOnion'),
   escolherArquivosEnc: call('escolherArquivosEnc'),
   escolherIndiceJson: call('escolherIndiceJson'),
   descriptografarLocal: call('descriptografarLocal'),

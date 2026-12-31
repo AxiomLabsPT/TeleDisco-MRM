@@ -552,10 +552,12 @@
       </div>
       <div class="cartao" style="padding:12px 14px;margin-bottom:14px">
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
-          <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P (privacidade máxima — sem expor IP)
+          <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P
             <select id="selModoTunelPartilha">
-              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
-              <option value="tor">🧅 Modo Cebola / Tor (.onion — mais seguro, pode reduzir velocidade)</option>
+              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2, sem expor IP)</option>
+              <option value="tor">🧅 Modo Cebola / Tor (.onion — 100% anônimo, mais lento)</option>
+              <option value="ipv6">🌐 IPv6 Direto (sem túnel externo — expõe apenas IPv6, abre em qualquer navegador)</option>
+              <option value="localtunnel">🌍 LocalTunnel Público (https://...loca.lt — abre em qualquer navegador, pode expor IP)</option>
               <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
               <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
               <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
@@ -566,7 +568,15 @@
         </div>
 
         <div class="oculto" id="boxTorOnionPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(155,89,182,0.1);border:1px solid rgba(155,89,182,0.35)">
-          <p class="dica" style="margin:0;color:var(--texto)"><b>🧅 Modo Cebola (Tor) selecionado (desligado por padrão):</b> oculta <b>100% do seu IP público</b> sem precisar de domínio ou conta, mas <b>pode reduzir a velocidade</b> da transferência. Quem abrir o link <code>.onion</code> deve usar o <b>Tor Browser</b> (ou janela Tor do Brave). Para velocidade máxima entre amigos de confiança, pode voltar para Rede Local ou Cloudflare.</p>
+          <p class="dica" style="margin:0;color:var(--texto)"><b>🧅 Modo Cebola (Tor) selecionado (desligado por padrão):</b> oculta <b>100% do seu IP público</b> sem precisar de domínio ou conta, mas <b>pode reduzir a velocidade</b>. Quem receber pode abrir no <b>Tor Browser</b> ou colar direto aqui no TeleDisco MRM em <b>Receber de um Amigo → 🧅 Baixar link Cebola (.onion)</b>.</p>
+        </div>
+
+        <div class="oculto" id="boxIpv6Partilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(42,171,238,0.1);border:1px solid rgba(42,171,238,0.35)">
+          <p class="dica" style="margin:0;color:var(--texto)"><b>🌐 Modo IPv6 Direto:</b> usa o seu endereço <b>IPv6</b> diretamente sem passar por servidores externos (sem limite de banda e sem expor IPv4). Abre em qualquer navegador normal, desde que o amigo e o seu roteador/firewall permitam ligações IPv6.</p>
+        </div>
+
+        <div class="oculto" id="boxLocalTunnelPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(241,196,15,0.1);border:1px solid rgba(241,196,15,0.35)">
+          <p class="dica" style="margin:0;color:var(--texto)"><b>🌍 Modo LocalTunnel Público:</b> gera um link <code>https://...loca.lt</code> instantâneo que abre em qualquer navegador normal (PC ou telemóvel), <b>mas pode expor o seu IP público</b> na verificação inicial do LocalTunnel. Use apenas com pessoas de confiança.</p>
         </div>
 
         <div class="oculto" id="boxCfTokenPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
@@ -760,6 +770,22 @@
           </div>
           <div class="acoes" style="margin-top:10px">
             <button type="button" class="prim" id="btBaixarTorrentAmigo">⬇ Baixar Torrent</button>
+          </div>
+        </div>
+
+        <div class="cartao">
+          <h2>🧅 Baixar link Cebola (.onion)</h2>
+          <p class="dica">Cole um link <code>http://....onion/s/...</code> gerado pelo Modo Cebola (Tor). O próprio TeleDisco MRM usa o Tor embutido para baixar sem precisar do Tor Browser.</p>
+          <div class="grade-2">
+            <label>Link Cebola (.onion)
+              <input id="inpOnionReceber" type="text" placeholder="http://xxxx.onion/s/..." spellcheck="false">
+            </label>
+            <label>PIN / Senha (se houver)
+              <input id="inpOnionPinReceber" type="text" autocomplete="off" placeholder="Opcional">
+            </label>
+          </div>
+          <div class="acoes" style="margin-top:10px">
+            <button type="button" class="prim" id="btBaixarOnionAmigo">⬇ Baixar via Tor (.onion)</button>
           </div>
         </div>
       </div>
