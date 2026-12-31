@@ -15,6 +15,16 @@ const { validarChave, criarTransformCripto } = require('./cripto');
 const { PART_SIZE } = require('./webdav');
 const E2E_CLIENT_JS = require('./p2p-e2e-client');
 
+const DEFAULT_RELAY_URL = process.env.TELEDISCO_RELAY_URL || '';
+const PREFERRED_P2P_PORT = 53094;
+const TORRENT_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'wss://tracker.openwebtorrent.com',
+];
+
 const esc = (s) => String(s || '').replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&#39;', '"': '&quot;' }[c]));
 const fmtBytes = (b) => {
   if (!b) return '0 B';
@@ -96,6 +106,8 @@ class GerenciadorPartilha {
     this._secretCookie = crypto.randomBytes(32);
     this._tentativasPin = new Map(); // ip:id -> {n, ate}
     this._sessoesDownload = new Map(); // ip:id -> timestamp (evita contar múltiplos Range requests como vários downloads)
+    this._wtClient = null;
+    this._torrentsAtivos = new Map(); // id -> WebTorrent.Torrent
     this._tLimpeza = setInterval(() => this._verificarExpiradas().catch(() => {}), 30 * 1000);
   }
 
@@ -127,9 +139,10 @@ class GerenciadorPartilha {
         const frag = s.e2eKey ? `#k=${Buffer.from(s.e2eKey, 'hex').toString('base64url')}` : '';
         const urlLocal = this.port && s.modo === 'web' ? `http://${lanIp}:${this.port}/s/${s.token}${frag}` : null;
         const urlPublica = this.tunnelUrl && s.modo === 'web' ? `${this.tunnelUrl}/s/${s.token}${frag}` : null;
+        const wt = s.modo === 'torrent' ? this._torrentsAtivos.get(s.id) : null;
         return {
           id: s.id,
-          modo: s.modo, // 'web' | 'tdshare'
+          modo: s.modo, // 'web' | 'tdshare' | 'torrent'
           origem: s.origem || 'td',
           e2e: !!s.e2eKey,
           path: s.path,
@@ -146,6 +159,11 @@ class GerenciadorPartilha {
           urlPublica,
           urlLocal,
           codigoTdShare: s.codigoTdShare || null,
+          magnetURI: s.magnetURI || null,
+          infoHash: s.infoHash || null,
+          temTorrentFile: !!s.torrentFileB64,
+          torrentPeers: wt ? wt.numPeers : 0,
+          torrentUploaded: wt ? wt.uploaded : 0,
         };
       });
     return {
@@ -155,6 +173,7 @@ class GerenciadorPartilha {
       tunnelModo: this.e.config.tunnelModo || 'auto',
       cfPublicUrl: this.e.config.cfPublicUrl || '',
       temCfToken: !!this.e.config.cfToken,
+      relayUrl: this.e.config.relayUrl || DEFAULT_RELAY_URL,
       tunnelErro: this.tunnelErro,
       port: this.port,
       ativas: lista,
@@ -173,6 +192,26 @@ class GerenciadorPartilha {
     await this._verificarExpiradas();
     const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
     if (temWebAtiva) this.garantirTunel().catch(() => {});
+    for (const s of this.partilhas.values()) {
+      if (s.modo === 'torrent' && !this._estaExpirada(s)) {
+        const alvo = s.stageTarget || s.path;
+        if (alvo && fs.existsSync(alvo)) {
+          this._iniciarSeedTorrent(s.id, alvo, s.nome).catch(() => {});
+        }
+      }
+    }
+  }
+
+  _pararTorrentShare(s) {
+    if (!s) return;
+    const wt = this._torrentsAtivos.get(s.id);
+    if (wt) {
+      this._torrentsAtivos.delete(s.id);
+      try { wt.destroy(); } catch {}
+    }
+    if (s.stageDir) {
+      try { fs.rmSync(s.stageDir, { recursive: true, force: true }); } catch {}
+    }
   }
 
   async _verificarExpiradas() {
@@ -183,6 +222,7 @@ class GerenciadorPartilha {
         await this.tg.apagarCanalPartilha(s.channelRef).catch(() => {});
         s.canalApagado = true;
       }
+      if (s.modo === 'torrent') this._pararTorrentShare(s);
       this.partilhas.delete(id);
       mudou = true;
       this.log(`Partilha expirada e encerrada: ${s.nome}`);
@@ -240,25 +280,37 @@ class GerenciadorPartilha {
       srv.on('clientError', (_err, socket) => {
         try { if (socket && socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
       });
-      const onListenErr = (err) => reject(err);
-      srv.once('error', onListenErr);
-      srv.listen(0, '0.0.0.0', () => {
-        srv.removeListener('error', onListenErr);
-        srv.on('error', (err) => this.log('Erro no servidor HTTP P2P:', err.message));
-        this.httpServer = srv;
-        this.port = srv.address().port;
-        resolve(this.port);
-      });
+      const tentarOuvir = (porta, permitirFallback) => {
+        const onListenErr = (err) => {
+          if (permitirFallback && err && err.code === 'EADDRINUSE') {
+            return tentarOuvir(0, false);
+          }
+          reject(err);
+        };
+        srv.once('error', onListenErr);
+        srv.listen(porta, '0.0.0.0', () => {
+          srv.removeListener('error', onListenErr);
+          srv.on('error', (err) => this.log('Erro no servidor HTTP P2P:', err.message));
+          this.httpServer = srv;
+          this.port = srv.address().port;
+          resolve(this.port);
+        });
+      };
+      tentarOuvir(PREFERRED_P2P_PORT, true);
     });
   }
 
-  setTunnelConfig({ modo, cfToken, cfPublicUrl }) {
-    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'local'];
+  setTunnelConfig({ modo, cfToken, cfPublicUrl, relayUrl }) {
+    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'relay', 'local'];
     this.e.config.tunnelModo = modos.includes(modo) ? modo : 'auto';
     if (cfToken !== undefined) this.e.config.cfToken = String(cfToken || '').trim();
     if (cfPublicUrl !== undefined) {
       const u = String(cfPublicUrl || '').trim().replace(/\/+$/, '');
       this.e.config.cfPublicUrl = u && /^https:\/\//i.test(u) ? u : '';
+    }
+    if (relayUrl !== undefined) {
+      const r = String(relayUrl || '').trim().replace(/\/+$/, '');
+      this.e.config.relayUrl = r && /^https?:\/\//i.test(r) ? r : '';
     }
     this.e.saveConfig(this.e.config);
     this._pararTunelAtual();
@@ -435,6 +487,124 @@ class GerenciadorPartilha {
     });
   }
 
+  async _tentarRelay(baseUrl) {
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(clean)) return null;
+    let WebSocket;
+    try { WebSocket = require('ws'); } catch { return null; }
+
+    const hostId = crypto.randomBytes(9).toString('base64url');
+    const wsUrl = clean.replace(/^http/i, 'ws') + `/_td_host?id=${hostId}`;
+
+    return new Promise((resolve) => {
+      let ws;
+      try { ws = new WebSocket(wsUrl, { handshakeTimeout: 10000 }); }
+      catch (e) { this.log('Erro ao abrir Relay:', e.message); return resolve(null); }
+
+      let terminado = false;
+      const reqs = new Map();
+      const concluir = (res) => {
+        if (terminado) return;
+        terminado = true;
+        clearTimeout(timer);
+        if (!res) { try { ws.terminate(); } catch {} }
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        this.log('Relay oficial não respondeu a tempo.');
+        concluir(null);
+      }, 12000);
+
+      ws.on('open', () => {
+        const publicBase = `${clean}/h/${hostId}`;
+        concluir({
+          url: publicBase,
+          provider: 'relay',
+          proc: null,
+          close: () => {
+            for (const r of reqs.values()) { try { r.destroy(); } catch {} }
+            reqs.clear();
+            try { ws.close(); } catch {}
+          },
+        });
+      });
+
+      ws.on('message', (raw) => {
+        let msg;
+        try { msg = JSON.parse(raw.toString('utf8')); } catch { return; }
+        if (msg.type === 'abort' && msg.rid) {
+          const r = reqs.get(msg.rid);
+          if (r) { reqs.delete(msg.rid); try { r.destroy(); } catch {} }
+          return;
+        }
+        if (msg.type !== 'req' || !msg.rid) return;
+
+        const ridBuf = Buffer.from(String(msg.rid), 'ascii');
+        const reqLocal = http.request({
+          host: '127.0.0.1',
+          port: this.port,
+          path: msg.url || '/',
+          method: msg.method || 'GET',
+          headers: { ...(msg.headers || {}), 'x-td-prefix': `/h/${hostId}` },
+        }, (resLocal) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify({ type: 'head', rid: msg.rid, status: resLocal.statusCode, headers: resLocal.headers })); } catch {}
+          }
+          resLocal.on('data', (chunk) => {
+            if (ws.readyState !== WebSocket.OPEN) { resLocal.destroy(); return; }
+            const frame = Buffer.allocUnsafe(1 + ridBuf.length + chunk.length);
+            frame[0] = ridBuf.length;
+            ridBuf.copy(frame, 1);
+            chunk.copy(frame, 1 + ridBuf.length);
+            try { ws.send(frame, { binary: true }); } catch {}
+          });
+          resLocal.on('end', () => {
+            reqs.delete(msg.rid);
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
+            }
+          });
+          resLocal.on('error', () => {
+            reqs.delete(msg.rid);
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
+            }
+          });
+        });
+        reqs.set(msg.rid, reqLocal);
+        reqLocal.on('error', () => {
+          reqs.delete(msg.rid);
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify({ type: 'end', rid: msg.rid })); } catch {}
+          }
+        });
+        if (msg.bodyB64) {
+          try { reqLocal.write(Buffer.from(msg.bodyB64, 'base64')); } catch {}
+        }
+        reqLocal.end();
+      });
+
+      ws.on('error', (err) => {
+        this.log('Erro no Relay:', err.message);
+        concluir(null);
+      });
+      ws.on('close', () => {
+        for (const r of reqs.values()) { try { r.destroy(); } catch {} }
+        reqs.clear();
+        if (!terminado) return concluir(null);
+        if (this.tunnelProvider === 'relay' && this.tunnelUrl === `${clean}/h/${hostId}`) {
+          this.tunnelUrl = null;
+          this.tunnelProvider = null;
+          this.tunnelClose = null;
+          this.tunnelStatus = 'parado';
+          this.e._emit();
+          const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
+          if (temWebAtiva) setTimeout(() => this.garantirTunel().catch(() => {}), 3000);
+        }
+      });
+    });
+  }
+
   async garantirTunel(forcar = false) {
     await this._garantirServidorHttp();
     const modo = this.e.config.tunnelModo || 'auto';
@@ -457,8 +627,17 @@ class GerenciadorPartilha {
       this.tunnelErro = '';
       this.e._emit();
 
+      const relayAlvo = this.e.config.relayUrl || DEFAULT_RELAY_URL;
       let res = null;
-      if (modo === 'cf_token') {
+      if (modo === 'relay') {
+        if (!relayAlvo) {
+          this.tunnelStatus = 'erro';
+          this.tunnelErro = 'Informe a URL do servidor Relay oficial (ex.: https://teledisco-relay.onrender.com) nas opções acima.';
+          this.e._emit();
+          return null;
+        }
+        res = await this._tentarRelay(relayAlvo);
+      } else if (modo === 'cf_token') {
         const tok = this.e.config.cfToken || '';
         const pub = this.e.config.cfPublicUrl || '';
         if (!tok || !pub) {
@@ -474,11 +653,14 @@ class GerenciadorPartilha {
         res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
         if (res) res.provider = 'cf_http2';
       } else {
-        // 'auto': Cloudflare QUIC -> fallback Cloudflare HTTP/2 IPv4 (100% sem expor IP público)
+        // 'auto': Cloudflare QUIC -> Cloudflare HTTP/2 -> Relay oficial (se configurado)
         res = await this._tentarCloudflare();
         if (!res) {
           res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
           if (res) res.provider = 'cf_http2';
+        }
+        if (!res && relayAlvo) {
+          res = await this._tentarRelay(relayAlvo);
         }
       }
 
@@ -637,6 +819,77 @@ class GerenciadorPartilha {
       this._salvar();
       await this.garantirTunel();
       this.log(`Partilha P2P Web criada para "${nome}" (${hrs > 0 ? hrs + 'h' : 'sem expiração'}).`);
+      this.e._emit();
+      return this.info().ativas.find((x) => x.id === id);
+    }
+
+    if (modo === 'torrent') {
+      let seedTarget = node.path;
+      let stageDir = null;
+      let stageTarget = null;
+      if (origem === 'td') {
+        stageDir = path.join(this.dataDir, 'torrent-stage', id);
+        fs.mkdirSync(stageDir, { recursive: true });
+        stageTarget = isDir ? path.join(stageDir, nome) : path.join(stageDir, nome);
+        if (isDir) fs.mkdirSync(stageTarget, { recursive: true });
+        this._prog = { etapa: `Preparando "${nome}" para Torrent...`, done: 0, total: bytes };
+        this.e._emit();
+        let done = 0;
+        try {
+          for (const it of arquivos) {
+            const dest = isDir ? path.join(stageTarget, it.rel.split('/').join(path.sep)) : stageTarget;
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            const ws = fs.createWriteStream(dest);
+            try {
+              if ((it.node.size || 0) > 0) {
+                for await (const b of this._lerItem(it.node, 0, it.node.size - 1)) {
+                  ws.write(b);
+                  done += b.length;
+                  this._prog = { etapa: `Preparando Torrent: ${path.basename(dest)}`, done, total: bytes };
+                  this.e._emit();
+                }
+              }
+              await new Promise((r, rej) => { ws.on('error', rej); ws.end(r); });
+            } catch (err) {
+              try { ws.destroy(); } catch {}
+              throw err;
+            }
+          }
+          seedTarget = stageTarget;
+        } catch (err) {
+          try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+          this._prog = null;
+          this.e._emit();
+          throw err;
+        } finally {
+          this._prog = null;
+          this.e._emit();
+        }
+      }
+
+      const tInfo = await this._iniciarSeedTorrent(id, seedTarget, nome);
+      const registro = {
+        id,
+        modo: 'torrent',
+        origem,
+        path: node.path,
+        nome,
+        isDir,
+        bytes,
+        totalItens: arquivos.length,
+        criadoEm: Date.now(),
+        expiresAt,
+        maxDownloads: maxDl,
+        downloads: 0,
+        magnetURI: tInfo.magnetURI,
+        infoHash: tInfo.infoHash,
+        torrentFileB64: tInfo.torrentFileB64,
+        stageDir,
+        stageTarget,
+      };
+      this.partilhas.set(id, registro);
+      this._salvar();
+      this.log(`Partilha Torrent criada para "${nome}" (${tInfo.infoHash}).`);
       this.e._emit();
       return this.info().ativas.find((x) => x.id === id);
     }
@@ -942,12 +1195,83 @@ class GerenciadorPartilha {
     }
   }
 
+  _garantirWt() {
+    if (this._wtClient) return this._wtClient;
+    const WebTorrent = require('webtorrent');
+    const c = new WebTorrent({ dht: true, lsd: true, webSeeds: false });
+    c.on('error', (err) => this.log('Erro WebTorrent:', err.message));
+    this._wtClient = c;
+    return c;
+  }
+
+  _iniciarSeedTorrent(id, targetPath, nome) {
+    const client = this._garantirWt();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Tempo esgotado ao gerar o torrent.')), 60000);
+      try {
+        client.seed(targetPath, { name: nome, announce: TORRENT_TRACKERS }, (torrent) => {
+          clearTimeout(timer);
+          this._torrentsAtivos.set(id, torrent);
+          torrent.on('error', (e) => this.log(`Erro no torrent "${nome}":`, e.message));
+          torrent.on('wire', () => this.e._emit());
+          resolve({
+            magnetURI: torrent.magnetURI,
+            infoHash: torrent.infoHash,
+            torrentFileB64: torrent.torrentFile ? Buffer.from(torrent.torrentFile).toString('base64') : null,
+          });
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+  }
+
+  obterTorrentBuffer(id) {
+    const s = this.partilhas.get(id);
+    if (!s || !s.torrentFileB64) throw new Error('Arquivo .torrent não disponível para esta partilha.');
+    return { nome: s.nome || 'partilha', buffer: Buffer.from(s.torrentFileB64, 'base64') };
+  }
+
+  async receberTorrent({ fonte, pastaLocal }) {
+    const src = String(fonte || '').trim();
+    if (!src) throw new Error('Cole um link Magnet ou escolha um arquivo .torrent.');
+    const dest = pastaLocal || path.join(os.homedir(), 'Downloads', 'TeleDisco-Torrents');
+    fs.mkdirSync(dest, { recursive: true });
+    const client = this._garantirWt();
+    this._prog = { etapa: 'Conectando aos peers do Torrent...', done: 0, total: 0 };
+    this.e._emit();
+    try {
+      const torrentInput = src.startsWith('magnet:') ? src : fs.readFileSync(src);
+      const res = await new Promise((resolve, reject) => {
+        const tor = client.add(torrentInput, { path: dest });
+        let lastEmit = 0;
+        tor.on('download', () => {
+          const agora = Date.now();
+          if (agora - lastEmit > 350) {
+            lastEmit = agora;
+            this._prog = { etapa: `Baixando Torrent: ${tor.name || '...'}`, done: tor.downloaded, total: tor.length || 0 };
+            this.e._emit();
+          }
+        });
+        tor.on('done', () => resolve({ nome: tor.name, pasta: dest, bytes: tor.length }));
+        tor.on('error', reject);
+      });
+      this.log(`Torrent concluído em "${res.pasta}" (${res.nome}).`);
+      return res;
+    } finally {
+      this._prog = null;
+      this.e._emit();
+    }
+  }
+
   async revogar(id) {
     const s = this.partilhas.get(id);
     if (!s) return false;
     if (s.modo === 'tdshare' && s.channelRef && this.tg && this.tg.peer) {
       await this.tg.apagarCanalPartilha(s.channelRef).catch(() => {});
     }
+    if (s.modo === 'torrent') this._pararTorrentShare(s);
     this.partilhas.delete(id);
     this._salvar();
     this._pararTunelSeOcioso();
@@ -959,6 +1283,11 @@ class GerenciadorPartilha {
   async shutdown() {
     clearInterval(this._tLimpeza);
     this._pararTunelAtual();
+    if (this._wtClient) {
+      await new Promise((r) => { try { this._wtClient.destroy(() => r()); } catch { r(); } });
+      this._wtClient = null;
+      this._torrentsAtivos.clear();
+    }
     if (this.httpServer) { await new Promise((r) => this.httpServer.close(() => r())); this.httpServer = null; }
   }
 
@@ -1026,7 +1355,7 @@ class GerenciadorPartilha {
       if (!verificarPin(pin, s.pinSalt, s.pinHash)) {
         const n = (tent ? tent.n : 0) + 1;
         this._tentativasPin.set(ip, { n, ate: Date.now() + 5 * 60 * 1000 });
-        return this._paginaPin(res, s, 'PIN ou senha incorreta.');
+        return this._paginaPin(req, res, s, 'PIN ou senha incorreta.');
       }
       this._tentativasPin.delete(ip);
       res.writeHead(303, {
@@ -1037,10 +1366,10 @@ class GerenciadorPartilha {
     }
 
     if (!this._autorizadoPin(req, s)) {
-      return this._paginaPin(res, s, '');
+      return this._paginaPin(req, res, s, '');
     }
 
-    if (!acao) return this._paginaPartilha(res, s);
+    if (!acao) return this._paginaPartilha(req, res, s);
     if (acao === 'dl') return this._servirArquivo(req, res, s, u.searchParams.get('i'));
     if (acao === 'zip') return this._servirZipPasta(req, res, s);
   }
@@ -1071,11 +1400,17 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
 </style></head><body><div class="card"><h1>${esc(titulo)}</h1>${corpo}<small style="color:var(--s)">Partilhado via <b>TeleDisco MRM</b> (P2P Direto)</small></div></body></html>`);
   }
 
-  _paginaPin(res, s, erro) {
+  _prefixoReq(req) {
+    const p = String(req?.headers?.['x-td-prefix'] || '');
+    return /^\/h\/[A-Za-z0-9_-]{8,64}$/.test(p) ? p : '';
+  }
+
+  _paginaPin(req, res, s, erro) {
+    const pfx = this._prefixoReq(req);
     return this._responderHtml(res, 200, `🔒 ${s.nome}`, `
       <p class="sub">Esta partilha está protegida por PIN / senha.</p>
       ${erro ? `<p style="margin:0;color:#ff8a8b">${esc(erro)}</p>` : ''}
-      <form method="POST" action="/s/${esc(s.token)}/unlock" style="display:flex;flex-direction:column;gap:12px">
+      <form method="POST" action="${pfx}/s/${esc(s.token)}/unlock" style="display:flex;flex-direction:column;gap:12px">
         <input type="hidden" name="k" id="hidK">
         <script>document.getElementById('hidK').value=new URLSearchParams(location.hash.slice(1)).get('k')||'';</script>
         <input type="password" name="pin" placeholder="Digite o PIN ou senha" autofocus required>
@@ -1083,7 +1418,8 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
       </form>`);
   }
 
-  _paginaPartilha(res, s) {
+  _paginaPartilha(req, res, s) {
+    const pfx = this._prefixoReq(req);
     let infoArqs;
     try { infoArqs = this._coletarArquivos(s.path, s.origem || 'td'); }
     catch { return this._responderHtml(res, 404, 'Arquivo removido', '<p class="sub">O arquivo original não está mais na unidade do remetente.</p>'); }
@@ -1102,14 +1438,14 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
     if (!infoArqs.isDir) {
       const ext = path.extname(s.nome).toLowerCase();
       let preview = '';
-      if (['.mp4', '.webm', '.mov'].includes(ext)) preview = `<video controls preload="metadata" src="/s/${esc(s.token)}/dl?inline=1"></video>`;
-      else if (['.mp3', '.wav', '.ogg', '.m4a', '.flac'].includes(ext)) preview = `<audio controls preload="metadata" src="/s/${esc(s.token)}/dl?inline=1"></audio>`;
-      else if (['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext)) preview = `<img src="/s/${esc(s.token)}/dl?inline=1" alt="${esc(s.nome)}">`;
+      if (['.mp4', '.webm', '.mov'].includes(ext)) preview = `<video controls preload="metadata" src="${pfx}/s/${esc(s.token)}/dl?inline=1"></video>`;
+      else if (['.mp3', '.wav', '.ogg', '.m4a', '.flac'].includes(ext)) preview = `<audio controls preload="metadata" src="${pfx}/s/${esc(s.token)}/dl?inline=1"></audio>`;
+      else if (['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext)) preview = `<img src="${pfx}/s/${esc(s.token)}/dl?inline=1" alt="${esc(s.nome)}">`;
 
       return this._responderHtml(res, 200, `📄 ${s.nome}`, `
         <div class="badges">${expBadge}<span class="badge">${fmtBytes(infoArqs.bytes)}</span><span class="badge">${esc(restDl)}</span></div>
         ${preview}
-        <div><a class="btn" href="/s/${esc(s.token)}/dl">⬇ Baixar arquivo (${fmtBytes(infoArqs.bytes)})</a></div>
+        <div><a class="btn" href="${pfx}/s/${esc(s.token)}/dl">⬇ Baixar arquivo (${fmtBytes(infoArqs.bytes)})</a></div>
         ${scriptRelogio}`);
     }
 
@@ -1118,13 +1454,13 @@ video,audio,img{max-width:100%;border-radius:12px;background:#000}
         <span title="${esc(a.rel)}">📄 ${esc(a.rel)}</span>
         <div style="display:flex;align-items:center;gap:10px">
           <small>${fmtBytes(a.node.size || 0)}</small>
-          <a class="btn sec" style="padding:5px 10px;font-size:12px" href="/s/${esc(s.token)}/dl?i=${idx}">Baixar</a>
+          <a class="btn sec" style="padding:5px 10px;font-size:12px" href="${pfx}/s/${esc(s.token)}/dl?i=${idx}">Baixar</a>
         </div>
       </div>`).join('');
 
     return this._responderHtml(res, 200, `📁 ${s.nome}`, `
       <div class="badges">${expBadge}<span class="badge">${infoArqs.arquivos.length} arquivo(s) · ${fmtBytes(infoArqs.bytes)}</span><span class="badge">${esc(restDl)}</span></div>
-      <div><a class="btn" href="/s/${esc(s.token)}/zip">📦 Baixar pasta inteira (.zip)</a></div>
+      <div><a class="btn" href="${pfx}/s/${esc(s.token)}/zip">📦 Baixar pasta inteira (.zip)</a></div>
       <div class="lista">${linhas}</div>
       ${scriptRelogio}`);
   }

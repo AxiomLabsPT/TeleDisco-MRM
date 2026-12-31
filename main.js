@@ -495,6 +495,31 @@ ipcMain.handle('abrirArquivoTdShare', wrap(async () => {
   if (r.canceled || !r.filePaths.length) return null;
   return { path: r.filePaths[0], codigo: fs.readFileSync(r.filePaths[0], 'utf8').trim() };
 }));
+ipcMain.handle('salvarArquivoTorrent', wrap(async (id) => {
+  const { nome, buffer } = engine.partilha.obterTorrentBuffer(id);
+  const safe = String(nome || 'partilha').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Salvar arquivo .torrent',
+    defaultPath: path.join(app.getPath('desktop'), `${safe}.torrent`),
+    filters: [{ name: 'Arquivo Torrent (.torrent)', extensions: ['torrent'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, buffer);
+  return r.filePath;
+}));
+ipcMain.handle('escolherArquivoTorrent', wrap(async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Escolher arquivo .torrent',
+    defaultPath: app.getPath('downloads'),
+    properties: ['openFile'],
+    filters: [{ name: 'Arquivo Torrent (.torrent)', extensions: ['torrent'] }],
+  });
+  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}));
+ipcMain.handle('receberTorrent', wrap((o) => {
+  const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Torrents');
+  return engine.partilha.receberTorrent({ ...o, pastaLocal: o?.pastaLocal || pastaPadrao });
+}));
 
 ipcMain.handle('escolherArquivosEnc', wrap(async () => {
   const r = await dialog.showOpenDialog(win, {

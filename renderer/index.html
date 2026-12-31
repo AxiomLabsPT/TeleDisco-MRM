@@ -554,7 +554,8 @@
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
           <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P (privacidade máxima — sem expor IP)
             <select id="selModoTunelPartilha">
-              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
+              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2 → Relay)</option>
+              <option value="relay">Relay Oficial (HTTPS sem expor IP)</option>
               <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
               <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
               <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
@@ -563,14 +564,33 @@
           </label>
           <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar modo</button>
         </div>
-        <div class="grade-2 oculto" id="boxCfTokenPartilha" style="margin-top:10px">
-          <label>Token do Túnel Cloudflare (Zero Trust)
-            <input id="inpCfTunnelToken" type="password" placeholder="eyJhIjoi...">
+
+        <div class="oculto" id="boxRelayPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
+          <label style="margin:0">URL do servidor Relay oficial (HTTPS)
+            <input id="inpRelayUrl" type="url" placeholder="https://teledisco-relay.onrender.com">
           </label>
-          <label>URL pública HTTPS configurada no túnel
-            <input id="inpCfTunnelUrl" type="url" placeholder="https://partilha.seudominio.com">
-          </label>
+          <p class="dica" style="margin:6px 0 0">O código do servidor Relay já está na pasta <code>relay-oficial</code> do projeto. Publicado uma vez (ex.: Render/Railway/VPS), oculta 100% do IP dos utilizadores sem configuração extra.</p>
         </div>
+
+        <div class="oculto" id="boxCfTokenPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
+            <span class="dica" style="margin:0"><b>Porta fixa local para apontar na Cloudflare:</b> <code id="lblCfLocalService">http://127.0.0.1:53094</code></span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="sec" id="btCopiarCfLocalService" style="padding:5px 10px;font-size:12px">📋 Copiar URL local</button>
+              <button type="button" class="prim" id="btAbrirPainelCloudflare" style="padding:5px 12px;font-size:12px">🌐 Criar Túnel na Cloudflare</button>
+            </div>
+          </div>
+          <div class="grade-2">
+            <label>Token do Túnel Cloudflare (Zero Trust)
+              <input id="inpCfTunnelToken" type="password" placeholder="eyJhIjoi...">
+            </label>
+            <label>URL pública HTTPS configurada no túnel
+              <input id="inpCfTunnelUrl" type="url" placeholder="https://partilha.seudominio.com">
+            </label>
+          </div>
+          <p class="dica" style="margin:8px 0 0"><b>Passo a passo rápido:</b> 1) Clique em <b>Criar Túnel na Cloudflare</b> → <b>Networks → Tunnels → Create a tunnel → Cloudflared</b>. 2) Cole o <b>Token</b> acima. 3) Em <b>Public Hostname</b>, aponte seu domínio para <code id="lblCfLocalService2">http://127.0.0.1:53094</code> e cole a URL HTTPS ao lado.</p>
+        </div>
+
         <p class="dica oculto" id="msgErroTunelPartilha" style="margin:8px 0 0;color:#ff9e9e"></p>
       </div>
 
@@ -616,7 +636,7 @@
 
         <div class="cartao">
           <h2>2. Como deseja partilhar?</h2>
-          <div class="grade-2">
+          <div class="grade-3">
             <label class="modo-card selecionado" id="cardModoPartWeb">
               <div class="modo-topo">
                 <input type="radio" name="optModoPartilha" value="web" checked>
@@ -634,6 +654,16 @@
               <p class="dica">Para amigos que também têm o TeleDisco MRM: cria um passe criptografado
                 <code>.tdshare</code> na nuvem que seu amigo baixa mesmo com seu computador desligado, apagando tudo ao
                 expirar.
+              </p>
+            </label>
+            <label class="modo-card" id="cardModoPartTorrent">
+              <div class="modo-topo">
+                <input type="radio" name="optModoPartilha" value="torrent">
+                <b>🧲 Torrent / Magnet (direto P2P)</b>
+              </div>
+              <p class="dica">Gera link <code>magnet:</code> e arquivo <code>.torrent</code> e faz seeding direto pelo
+                app (compatível com qBittorrent/WebTorrent). <b>Aviso:</b> expõe seu IP público aos peers (use VPN se
+                desejar privacidade).
               </p>
             </label>
           </div>
@@ -719,6 +749,20 @@
           </label>
           <div class="acoes">
             <button type="button" class="prim" id="btBaixarPasseAmigo">⬇ Receber e Baixar</button>
+          </div>
+        </div>
+
+        <div class="cartao">
+          <h2>🧲 Baixar por Magnet / Torrent</h2>
+          <p class="dica">Cole um link <code>magnet:?xt=...</code> ou escolha um arquivo <code>.torrent</code> para
+            baixar diretamente para o computador.</p>
+          <div class="linha-compacta">
+            <input id="inpMagnetReceber" type="text" placeholder="magnet:?xt=urn:btih:... ou caminho do .torrent"
+              spellcheck="false">
+            <button type="button" class="sec" id="btEscolherArqTorrent">Escolher .torrent...</button>
+          </div>
+          <div class="acoes" style="margin-top:10px">
+            <button type="button" class="prim" id="btBaixarTorrentAmigo">⬇ Baixar Torrent</button>
           </div>
         </div>
       </div>

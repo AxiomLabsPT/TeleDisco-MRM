@@ -1033,6 +1033,7 @@ document.querySelectorAll('.subaba-part').forEach((b) => b.addEventListener('cli
 document.querySelectorAll('input[name="optModoPartilha"]').forEach((el) => el.addEventListener('change', () => {
   if ($('cardModoPartWeb')) $('cardModoPartWeb').classList.toggle('selecionado', $('cardModoPartWeb').querySelector('input').checked);
   if ($('cardModoPartTd')) $('cardModoPartTd').classList.toggle('selecionado', $('cardModoPartTd').querySelector('input').checked);
+  if ($('cardModoPartTorrent')) $('cardModoPartTorrent').classList.toggle('selecionado', $('cardModoPartTorrent').querySelector('input').checked);
 }));
 
 function selecionarAlvoPartilha(caminho, rotulo, origem = 'td') {
@@ -1195,6 +1196,8 @@ function tempoRestanteStr(exp) {
   return `Expira em ${h ? h + 'h ' : ''}${m}min`;
 }
 
+let ultimoTunnelModoAplicado = null;
+
 function renderPartilha(pt) {
   if (!pt) return;
   if ($('numPartilhasAtivas')) $('numPartilhasAtivas').textContent = String((pt.ativas || []).length);
@@ -1203,6 +1206,7 @@ function renderPartilha(pt) {
     if (pt.tunnelStatus === 'ativo') {
       const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
         : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
+        : pt.tunnelProvider === 'relay' ? 'Relay Oficial'
         : 'Cloudflare';
       bTun.className = 'badge-enc';
       bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
@@ -1220,13 +1224,21 @@ function renderPartilha(pt) {
     btRec.disabled = pt.tunnelStatus === 'iniciando';
   }
   const selModoTun = $('selModoTunelPartilha');
-  if (selModoTun && document.activeElement !== selModoTun && pt.tunnelModo) {
+  if (selModoTun && pt.tunnelModo && pt.tunnelModo !== ultimoTunnelModoAplicado) {
+    ultimoTunnelModoAplicado = pt.tunnelModo;
     selModoTun.value = pt.tunnelModo;
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
+    if ($('boxRelayPartilha')) $('boxRelayPartilha').classList.toggle('oculto', pt.tunnelModo !== 'relay');
   }
   if ($('inpCfTunnelUrl') && document.activeElement !== $('inpCfTunnelUrl') && !$('inpCfTunnelUrl').value && pt.cfPublicUrl) {
     $('inpCfTunnelUrl').value = pt.cfPublicUrl;
   }
+  if ($('inpRelayUrl') && document.activeElement !== $('inpRelayUrl') && !$('inpRelayUrl').value && pt.relayUrl) {
+    $('inpRelayUrl').value = pt.relayUrl;
+  }
+  const localSvc = `http://127.0.0.1:${pt.port || 53094}`;
+  if ($('lblCfLocalService')) $('lblCfLocalService').textContent = localSvc;
+  if ($('lblCfLocalService2')) $('lblCfLocalService2').textContent = localSvc;
   if ($('msgErroTunelPartilha')) {
     const temErro = pt.tunnelStatus === 'erro' && !!pt.tunnelErro;
     $('msgErroTunelPartilha').classList.toggle('oculto', !temErro);
@@ -1246,7 +1258,7 @@ function renderPartilha(pt) {
 
   const el = $('listaPartilhasAtivas');
   if (!el) return;
-  const assin = JSON.stringify(pt.ativas.map((a) => [a.id, a.downloads, a.urlPublica, a.urlLocal, Math.floor((a.expiresAt || 0) / 60000)]));
+  const assin = JSON.stringify(pt.ativas.map((a) => [a.id, a.downloads, a.urlPublica, a.urlLocal, a.magnetURI, a.torrentPeers, Math.floor((a.expiresAt || 0) / 60000)]));
   if (assin === partilhasAssin) return;
   partilhasAssin = assin;
 
@@ -1268,9 +1280,13 @@ function renderPartilha(pt) {
     const badges = document.createElement('div');
     badges.className = 'partilha-badges';
     const addB = (cls, txt) => { const sp = document.createElement('span'); sp.className = cls; sp.textContent = txt; badges.appendChild(sp); };
-    addB('badge-enc', s.modo === 'web' ? '🌐 Link Web P2P' : '⚡ Passe TeleDisco');
+    addB('badge-enc', s.modo === 'web' ? '🌐 Link Web P2P' : s.modo === 'torrent' ? '🧲 Torrent P2P' : '⚡ Passe TeleDisco');
     addB('badge-normal', tempoRestanteStr(s.expiresAt));
-    addB('badge-normal', s.maxDownloads > 0 ? `${s.downloads}/${s.maxDownloads} downloads` : `${s.downloads} download(s)`);
+    if (s.modo === 'torrent') {
+      addB('badge-normal', `${s.torrentPeers || 0} peer(s)`);
+    } else {
+      addB('badge-normal', s.maxDownloads > 0 ? `${s.downloads}/${s.maxDownloads} downloads` : `${s.downloads} download(s)`);
+    }
     if (s.temPin) addB('badge-parcial', '🔒 Com PIN');
     topo.append(tit, badges);
 
@@ -1278,6 +1294,8 @@ function renderPartilha(pt) {
     urlBox.className = 'partilha-url';
     if (s.modo === 'web') {
       urlBox.textContent = s.urlPublica || s.urlLocal || 'Gerando link do túnel...';
+    } else if (s.modo === 'torrent') {
+      urlBox.textContent = s.magnetURI || s.infoHash || '';
     } else {
       urlBox.textContent = (s.codigoTdShare || '').slice(0, 90) + '...';
     }
@@ -1296,6 +1314,22 @@ function renderPartilha(pt) {
         bLoc.type = 'button'; bLoc.className = 'sec'; bLoc.textContent = 'Copiar Link Rede Local';
         bLoc.onclick = async () => { await navigator.clipboard.writeText(s.urlLocal); toast('Link de rede local copiado!'); };
         acoes.appendChild(bLoc);
+      }
+    } else if (s.modo === 'torrent') {
+      if (s.magnetURI) {
+        const bMag = document.createElement('button');
+        bMag.type = 'button'; bMag.className = 'prim'; bMag.textContent = 'Copiar Magnet Link';
+        bMag.onclick = async () => { await navigator.clipboard.writeText(s.magnetURI); toast('Magnet link copiado!'); };
+        acoes.appendChild(bMag);
+      }
+      if (s.temTorrentFile) {
+        const bTor = document.createElement('button');
+        bTor.type = 'button'; bTor.className = 'sec'; bTor.textContent = 'Salvar .torrent';
+        bTor.onclick = async () => {
+          const ok = await chamar(bTor, 'salvarArquivoTorrent', s.id);
+          if (ok) toast('Arquivo .torrent salvo!');
+        };
+        acoes.appendChild(bTor);
       }
     } else {
       const bCod = document.createElement('button');
@@ -1346,6 +1380,20 @@ if ($('btBaixarPasseAmigo')) $('btBaixarPasseAmigo').onclick = async () => {
   if (r) {
     toast(`Recebido! ${r.totalArquivos} arquivo(s) salvo(s) em ${r.destino}`);
     if (r.modo === 'pc') api.abrirPastaLocal(r.destino);
+  }
+};
+if ($('btEscolherArqTorrent')) $('btEscolherArqTorrent').onclick = async () => {
+  const p = await chamar($('btEscolherArqTorrent'), 'escolherArquivoTorrent');
+  if (p && $('inpMagnetReceber')) $('inpMagnetReceber').value = p;
+};
+if ($('btBaixarTorrentAmigo')) $('btBaixarTorrentAmigo').onclick = async () => {
+  const fonte = $('inpMagnetReceber')?.value.trim();
+  if (!fonte) return toast('Cole um link Magnet ou escolha um arquivo .torrent.', true);
+  const pastaLocal = $('inpPastaReceberPc')?.value.trim() || '';
+  const r = await chamar($('btBaixarTorrentAmigo'), 'receberTorrent', { fonte, pastaLocal });
+  if (r) {
+    toast(`Torrent baixado! "${r.nome}" salvo em ${r.pasta}`);
+    api.abrirPastaLocal(r.pasta);
   }
 };
 
@@ -2541,9 +2589,21 @@ if ($('btReconectarTunel')) {
 }
 if ($('selModoTunelPartilha')) {
   $('selModoTunelPartilha').onchange = () => {
-    if ($('boxCfTokenPartilha')) {
-      $('boxCfTokenPartilha').classList.toggle('oculto', $('selModoTunelPartilha').value !== 'cf_token');
-    }
+    const v = $('selModoTunelPartilha').value;
+    if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', v !== 'cf_token');
+    if ($('boxRelayPartilha')) $('boxRelayPartilha').classList.toggle('oculto', v !== 'relay');
+  };
+}
+if ($('btCopiarCfLocalService')) {
+  $('btCopiarCfLocalService').onclick = async () => {
+    const txt = $('lblCfLocalService')?.textContent || 'http://127.0.0.1:53094';
+    await navigator.clipboard.writeText(txt);
+    toast(`Copiado: ${txt}`);
+  };
+}
+if ($('btAbrirPainelCloudflare')) {
+  $('btAbrirPainelCloudflare').onclick = () => {
+    window.open('https://one.dash.cloudflare.com/', '_blank');
   };
 }
 if ($('btSalvarModoTunel')) {
@@ -2555,8 +2615,14 @@ if ($('btSalvarModoTunel')) {
       const u = $('inpCfTunnelUrl')?.value.trim();
       if (tk) payload.cfToken = tk;
       if (u !== undefined) payload.cfPublicUrl = u;
+    } else if (modo === 'relay') {
+      const r = $('inpRelayUrl')?.value.trim();
+      if (r !== undefined) payload.relayUrl = r;
     }
     const ok = await chamar($('btSalvarModoTunel'), 'partilhaConfigTunel', payload);
-    if (ok) toast('Modo do túnel P2P atualizado!');
+    if (ok) {
+      ultimoTunnelModoAplicado = modo;
+      toast('Modo do túnel P2P atualizado!');
+    }
   };
 }
