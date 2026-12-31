@@ -155,7 +155,7 @@ class Pastas {
   }
 
   /** Arquivos da pasta que estão em outro canal são encaminhados para o canal da pasta (sem reenviar). */
-  async realocar(top, ref) {
+  async realocar(top, ref, onProgress) {
     const grupos = new Map(); // origem -> [{node, i}]
     const walk = (k) => {
       for (const ck of this.index.children.get(k) || []) {
@@ -171,27 +171,60 @@ class Pastas {
       }
     };
     walk(keyOf(top));
+    let total = 0;
+    for (const itens of grupos.values()) total += itens.length;
+    if (onProgress) onProgress({ movidos: 0, falhas: 0, total, esperaSeg: 0 });
     let movidos = 0;
+    let falhas = 0;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const LOTE = 50;
+
     for (const [og, itens] of grupos) {
       const de = og === 'tdc' ? null : JSON.parse(og);
-      for (let a = 0; a < itens.length; a += 100) {
-        const lote = itens.slice(a, a + 100);
-        let novos;
-        try { novos = await this.tg.encaminhar(de, lote.map((x) => x.n.parts[x.i].msgId), ref); }
-        catch (x) { this.log('Não consegui levar arquivos para o canal da pasta:', x.errorMessage || x.message); continue; }
+      for (let a = 0; a < itens.length; a += LOTE) {
+        const lote = itens.slice(a, a + LOTE);
+        let novos = null;
+        for (let tent = 0; tent < 6; tent++) {
+          try {
+            novos = await this.tg.encaminhar(de, lote.map((x) => x.n.parts[x.i].msgId), ref);
+            break;
+          } catch (x) {
+            const msg = String(x.errorMessage || x.message || '');
+            const isFlood = /FLOOD/i.test(msg) || Number(x.seconds) > 0;
+            if (isFlood && tent < 5) {
+              const seg = Math.max(5, Number(x.seconds) || Number((/FLOOD_WAIT_(\d+)/i.exec(msg) || [])[1]) || 30) + 2;
+              this.log(`Limite do Telegram (FLOOD) ao transferir ${top}: aguardando ${seg}s para continuar...`);
+              if (onProgress) onProgress({ movidos, falhas, total, esperaSeg: seg });
+              await sleep(seg * 1000);
+              if (onProgress) onProgress({ movidos, falhas, total, esperaSeg: 0 });
+              continue;
+            }
+            this.log('Não consegui levar arquivos para o canal da pasta:', msg);
+            break;
+          }
+        }
+        if (!novos) {
+          falhas += lote.length;
+          if (onProgress) onProgress({ movidos, falhas, total, esperaSeg: 0 });
+          continue;
+        }
         const antigos = [];
         lote.forEach((x, j) => {
-          if (!novos[j]) return;
+          if (!novos[j]) { falhas++; return; }
           const velho = x.n.parts[x.i];
           antigos.push(velho);
           x.n.parts[x.i] = { ...velho, msgId: novos[j], chat: ref, dono: true };
           movidos++;
         });
         this.index.changed();
-        await this.e.apagarOrfas(antigos);
+        if (onProgress) onProgress({ movidos, falhas, total, esperaSeg: 0 });
+        await this.e.apagarOrfas(antigos).catch(() => {});
+        if (a + LOTE < itens.length) await sleep(1500);
       }
     }
     if (movidos) this.log(`${movidos} arquivo(s) guardado(s) no canal da pasta ${top}.`);
+    if (falhas) this.log(`Aviso: ${falhas} arquivo(s) de ${top} não puderam ser transferidos.`);
+    return { movidos, falhas, total };
   }
 
   // ---------- canais ou tópicos criados no celular ----------

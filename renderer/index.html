@@ -544,7 +544,14 @@
           <p class="sub">Compartilhe arquivos ou pastas inteiras com prazo de expiração, limite de downloads e senha
             opcional.</p>
         </div>
-        <span class="badge-normal" id="badgeStatusTunel">Túnel P2P sob demanda</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge-normal" id="badgeStatusTunel">Túnel P2P sob demanda</span>
+          <button type="button" class="sec oculto" id="btReconectarTunel" style="padding:5px 10px;font-size:12px"
+            title="Forçar nova ligação do túnel público P2P">🔄 Reconectar túnel</button>
+        </div>
+      </div>
+      <div class="dica oculto" id="avisoLocalTunnelIp"
+        style="margin:-6px 0 12px;padding:8px 12px;border-radius:10px;background:rgba(42,171,238,0.08);border:1px solid rgba(42,171,238,0.28)">
       </div>
 
       <div class="cartao oculto" id="cartaoPartilhaProg">
@@ -1022,8 +1029,15 @@
           <div class="acoes oculto" id="wrapMigrarSupergrupo">
             <button type="button" class="sec" id="btMigrarSupergrupo">🔄 Transferir pastas antigas para o
               Supergrupo</button>
-            <label class="chave"><input type="checkbox" id="optApagarCanaisMigracao" checked> Apagar os canais antigos
-              após transferir</label>
+            <span class="dica" style="margin:0">Os grupos antigos nunca são apagados automaticamente — só perguntaremos ao final.</span>
+          </div>
+          <div class="oculto" id="boxProgressoMigracao" style="margin-top:12px;padding:12px 14px;border-radius:10px;background:var(--fundo);border:1px solid var(--ciano);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+              <strong id="migracaoProgTit" style="color:var(--ciano);font-size:13.5px">🔄 Migração para o Supergrupo em andamento...</strong>
+              <span class="badge-enc" id="migracaoProgBadge">Em andamento</span>
+            </div>
+            <div class="barra"><i id="migracaoProgFill" style="width:8%"></i></div>
+            <p class="dica" id="migracaoProgInfo" style="margin:6px 0 0">Preparando transferência das pastas...</p>
           </div>
         </div>
       </div>

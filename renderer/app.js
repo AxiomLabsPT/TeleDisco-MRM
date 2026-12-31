@@ -71,6 +71,7 @@ function render(s) {
     renderBridge(s.bridge);
     renderDriveJob(s.driveJob);
     renderCriptoJob(s.criptoJob);
+    renderMigracaoJob(s.migracaoJob);
     renderPartilha(s.partilha);
   }
 
@@ -374,12 +375,56 @@ function atualizarCardsModo() {
   if ($('wrapMigrarSupergrupo')) $('wrapMigrarSupergrupo').classList.toggle('oculto', !selTopicos);
 }
 document.querySelectorAll('input[name="optModoPastas"]').forEach((el) => el.addEventListener('change', atualizarCardsModo));
+function renderMigracaoJob(job) {
+  const box = $('boxProgressoMigracao');
+  const bt = $('btMigrarSupergrupo');
+  if (bt) {
+    bt.disabled = !!job;
+    bt.textContent = job ? '⏳ Migrando pastas para o Supergrupo...' : '🔄 Transferir pastas antigas para o Supergrupo';
+  }
+  if (!box) return;
+  box.classList.toggle('oculto', !job);
+  if (!job) return;
+  const totPastas = Math.max(1, job.totalPastas || 1);
+  const idxPasta = Math.max(0, job.pastaIdx || 0);
+  const fracArqs = job.arquivosTotal > 0 ? (job.arquivosMovidos / job.arquivosTotal) : 0;
+  const pct = job.etapa === 'iniciando'
+    ? 5
+    : Math.min(99, Math.max(8, (((Math.max(0, idxPasta - 1) + fracArqs) / totPastas) * 100)));
+  if ($('migracaoProgFill')) $('migracaoProgFill').style.width = `${pct.toFixed(1)}%`;
+  if ($('migracaoProgBadge')) $('migracaoProgBadge').textContent = idxPasta ? `Pasta ${idxPasta}/${totPastas}` : 'Iniciando...';
+  let det = `Pasta "${job.pastaAtual}"`;
+  if (job.etapa === 'iniciando') det = 'Preparando o Supergrupo no Telegram...';
+  else if (job.etapa === 'criando-topico') det = `Criando tópico para "${job.pastaAtual}" (${idxPasta} de ${totPastas})...`;
+  else if (job.etapa === 'aguardando-flood') det = `Limite do Telegram atingido — aguardando ${job.esperaSeg || 30}s para retomar "${job.pastaAtual}" (${job.arquivosMovidos}/${job.arquivosTotal})...`;
+  else if (job.etapa === 'transferindo') det = `Transferindo "${job.pastaAtual}" (${idxPasta} de ${totPastas}) · ${job.arquivosMovidos} de ${job.arquivosTotal} arquivo(s)`;
+  else if (job.etapa === 'apagando-antigo') det = `Removendo canal antigo vazio de "${job.pastaAtual}" (${idxPasta} de ${totPastas})...`;
+  if ($('migracaoProgInfo')) $('migracaoProgInfo').textContent = det;
+}
+
 if ($('btMigrarSupergrupo')) $('btMigrarSupergrupo').onclick = async () => {
-  const apagar = !!($('optApagarCanaisMigracao') && $('optApagarCanaisMigracao').checked);
-  const avisoApagar = apagar ? ' Os canais antigos vazios serão apagados do Telegram após a transferência.' : ' Os canais antigos serão mantidos no Telegram.';
-  if (!confirm(`Transferir as pastas antigas (canais separados) para tópicos dentro do Supergrupo único? Os arquivos serão encaminhados sem precisar reenviar.${avisoApagar}`)) return;
-  const r = await chamar($('btMigrarSupergrupo'), 'migrarPastasSupergrupo', apagar);
-  if (r) toast(r.total ? `${r.migradas} de ${r.total} pasta(s) transferida(s)${r.apagados ? ` e ${r.apagados} canal(is) antigo(s) apagado(s)` : ''}!` : 'Não há pastas antigas para transferir.');
+  if (!confirm('Transferir as pastas antigas (canais separados) para tópicos dentro do Supergrupo único?\n\nOs arquivos serão encaminhados sem precisar reenviar e nenhum grupo antigo será apagado automaticamente. Ao final, perguntaremos se deseja apagar os grupos antigos.')) return;
+  toast('🔄 Migração para o Supergrupo iniciada! Acompanhe o progresso abaixo.');
+  const r = await chamar($('btMigrarSupergrupo'), 'migrarPastasSupergrupo');
+  if (!r) return;
+  if (!r.total) {
+    toast('Não há pastas antigas pendentes para transferir.');
+    return;
+  }
+  if (r.falhas > 0) {
+    toast(`⚠️ ${r.migradas} de ${r.total} pasta(s) concluída(s); ${r.falhas} arquivo(s) falharam. Nenhum grupo antigo foi apagado.`, true);
+  } else {
+    toast(`✅ Migração concluída: ${r.migradas} de ${r.total} pasta(s) transferida(s) para o Supergrupo!`);
+  }
+  const prontos = Array.isArray(r.canaisParaApagar) ? r.canaisParaApagar : [];
+  if (prontos.length) {
+    const nomes = prontos.map((c) => `• ${c.title}`).join('\n');
+    const querApagar = confirm(`A migração terminou!\n\nAs seguintes pastas tiveram 100% dos arquivos transferidos para o Supergrupo:\n${nomes}\n\nDeseja apagar agora esses ${prontos.length} grupo(s)/canal(is) antigo(s) que ficaram para trás no Telegram?\n(Clique em "Cancelar" para mantê-los no Telegram.)`);
+    if (querApagar) {
+      const del = await chamar(null, 'apagarCanaisMigrados', prontos.map((c) => c.ref));
+      if (del) toast(`🗑 ${del.apagados} grupo(s) antigo(s) apagado(s)${del.mantidos ? ` (${del.mantidos} mantido(s))` : ''}.`);
+    }
+  }
 };
 
 document.querySelectorAll('.subaba').forEach((btn) => btn.addEventListener('click', () => {
@@ -1155,10 +1200,29 @@ function renderPartilha(pt) {
   if ($('numPartilhasAtivas')) $('numPartilhasAtivas').textContent = String((pt.ativas || []).length);
   const bTun = $('badgeStatusTunel');
   if (bTun) {
-    if (pt.tunnelStatus === 'ativo') { bTun.className = 'badge-enc'; bTun.textContent = '🟢 Túnel HTTPS Público Ativo'; }
+    if (pt.tunnelStatus === 'ativo') {
+      const prov = pt.tunnelProvider === 'localtunnel' ? 'LocalTunnel' : 'Cloudflare';
+      bTun.className = 'badge-enc';
+      bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
+      bTun.title = pt.tunnelUrl || '';
+    }
     else if (pt.tunnelStatus === 'iniciando') { bTun.className = 'badge-parcial'; bTun.textContent = '🟡 Conectando túnel P2P...'; }
     else if (pt.tunnelStatus === 'erro') { bTun.className = 'badge-parcial'; bTun.textContent = '🟠 Rede Local Wi-Fi'; bTun.title = pt.tunnelErro || ''; }
     else { bTun.className = 'badge-normal'; bTun.textContent = 'Túnel P2P sob demanda'; }
+  }
+  const btRec = $('btReconectarTunel');
+  if (btRec) {
+    const temWeb = (pt.ativas || []).some((a) => a.modo === 'web');
+    btRec.classList.toggle('oculto', !temWeb && pt.tunnelStatus !== 'erro');
+    btRec.disabled = pt.tunnelStatus === 'iniciando';
+  }
+  const avLt = $('avisoLocalTunnelIp');
+  if (avLt) {
+    const mostraLt = pt.tunnelStatus === 'ativo' && pt.tunnelProvider === 'localtunnel' && pt.tunnelIp;
+    avLt.classList.toggle('oculto', !mostraLt);
+    if (mostraLt) {
+      avLt.textContent = `ℹ️ Túnel alternativo ativo (Cloudflare indisponível no momento). Se o navegador de quem abrir o link pedir "Tunnel Password", informe: ${pt.tunnelIp}`;
+    }
   }
 
   const progCard = $('cartaoPartilhaProg');
@@ -2460,4 +2524,10 @@ if (dropZone) {
 
 if ($('btAbrirPastaLogs')) {
   $('btAbrirPastaLogs').onclick = () => chamar($('btAbrirPastaLogs'), 'abrirPastaLogs');
+}
+if ($('btReconectarTunel')) {
+  $('btReconectarTunel').onclick = async () => {
+    const url = await chamar($('btReconectarTunel'), 'partilhaReconectarTunel');
+    if (url) toast('Túnel público reconectado!');
+  };
 }

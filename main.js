@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, Tray, Menu, shell, safeStorage, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, shell, safeStorage, nativeImage, dialog, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Engine } = require('./src/engine');
@@ -272,7 +272,30 @@ ipcMain.handle('sincronizar', wrap(() => { engine.sincronizar(false).catch((e) =
 ipcMain.handle('cancelarSync', wrap(() => engine.cancelarSync()));
 ipcMain.handle('buscarMudancas', wrap(() => engine.buscarMudancas()));
 ipcMain.handle('reativarPasta', wrap((k) => engine.reativarPasta(k)));
-ipcMain.handle('migrarPastasSupergrupo', wrap((apagarAntigos) => engine.migrarPastasParaSupergrupo(!!apagarAntigos)));
+function notificarSistema(title, body) {
+  try {
+    if (Notification && Notification.isSupported()) {
+      new Notification({ title, body, icon: iconPath }).show();
+      return;
+    }
+  } catch {}
+  try {
+    if (tray) tray.displayBalloon({ title, content: body, iconType: 'info' });
+  } catch {}
+}
+
+ipcMain.handle('migrarPastasSupergrupo', wrap(async () => {
+  notificarSistema('TeleDisco MRM — Migração em andamento', 'A transferência das pastas para o Supergrupo começou. Avisaremos assim que terminar.');
+  const r = await engine.migrarPastasParaSupergrupo();
+  const msg = r && r.total
+    ? (r.falhas > 0
+      ? `Migração parcial: ${r.migradas} de ${r.total} pasta(s) concluída(s); ${r.falhas} arquivo(s) falharam. Nenhum canal antigo foi apagado.`
+      : `Migração concluída: ${r.migradas} de ${r.total} pasta(s) transferida(s) com sucesso!`)
+    : 'Migração concluída: não havia pastas antigas para transferir.';
+  notificarSistema('TeleDisco MRM — Migração concluída', msg);
+  return r;
+}));
+ipcMain.handle('apagarCanaisMigrados', wrap((refs) => engine.apagarCanaisMigrados(refs)));
 ipcMain.handle('sair', wrap(async () => { await engine.logout(); }));
 ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
 ipcMain.handle('escolherPasta', wrap(async (atual) => {
@@ -445,6 +468,7 @@ ipcMain.handle('escolherPastaPartilha', wrap(async () => {
   return r.filePaths[0];
 }));
 ipcMain.handle('revogarPartilha', wrap((id) => engine.partilha.revogar(id)));
+ipcMain.handle('partilhaReconectarTunel', wrap(() => engine.partilha.garantirTunel(true)));
 ipcMain.handle('receberPasse', wrap((o) => {
   const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Partilhas');
   return engine.partilha.receberPasse({ ...o, pastaLocal: o.pastaLocal || pastaPadrao });

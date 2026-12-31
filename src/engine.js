@@ -259,6 +259,7 @@ class Engine {
       modoPastas: this.config.modoPastas || 'canais',
       criptoJob: this._criptoJob || null,
       driveJob: this._driveJob || null,
+      migracaoJob: this._migracaoJob || null,
       partilha: this.partilha ? this.partilha.info() : null,
       pastaSync: this.pastaSync ? this.pastaSync.info() : null,
       bridge: this.bridge ? this.bridge.info() : null,
@@ -1151,34 +1152,125 @@ class Engine {
     if (mudou) this.index.changed();
   }
 
-  /** Transfere pastas que estavam em canais separados para tópicos dentro do Supergrupo único (sem reenviar arquivos). */
-  async migrarPastasParaSupergrupo(apagarCanaisAntigos = false) {
+  /** Transfere pastas que estavam em canais separados para tópicos dentro do Supergrupo único (sem reenviar arquivos).
+   *  NUNCA apaga canais antigos automaticamente: retorna a lista `canaisParaApagar` para o usuário confirmar ao final. */
+  async migrarPastasParaSupergrupo() {
     if (!this.tg || !this.tg.peer) throw new Error('Conecte ao Telegram primeiro.');
-    const antigas = Object.values(this.pastas.mapa()).filter((e) => e && !e.off && e.ref && !e.ref.topicId);
-    if (!antigas.length) return { migradas: 0, apagados: 0, total: 0 };
-    const forum = await this.pastas._garantirForum();
-    let migradas = 0;
-    let apagados = 0;
-    for (const e of antigas) {
-      try {
-        const oldRef = e.ref;
-        const refTopico = await this.tg.criarTopico(forum, e.title || 'Pasta');
-        e.ref = refTopico;
-        e.lastId = 0;
-        e.at = Date.now();
-        this.index.changed();
-        await this.pastas.realocar(e.path, refTopico);
-        migradas++;
-        if (apagarCanaisAntigos && oldRef && !oldRef.topicId) {
-          await this.tg.apagarCanalPartilha(oldRef).then(() => { apagados++; }).catch(() => {});
+    if (this._migracaoJob) throw new Error('Já existe uma migração para o Supergrupo em andamento.');
+
+    const temArquivosForaDoTopico = (pastaPath, refAtual) => {
+      const pref = String(pastaPath || '/').toLowerCase();
+      for (const n of this.index.nodes.values()) {
+        if (!n || n.type !== 'file') continue;
+        const np = String(n.path || '').toLowerCase();
+        if (np !== pref && !np.startsWith(pref + '/')) continue;
+        for (const pt of n.parts || []) {
+          const same = pt.chat && refAtual && String(pt.chat.id) === String(refAtual.id)
+            && Number(pt.chat.topicId || 0) === Number(refAtual.topicId || 0);
+          if (!same) return true;
         }
-        this.log(`Pasta "${e.title}" transferida para tópico no Supergrupo.`);
-      } catch (err) {
-        this.log(`Não consegui transferir pasta "${e.title}":`, err.errorMessage || err.message);
+      }
+      return false;
+    };
+
+    const mapa = Object.values(this.pastas.mapa()).filter((e) => e && !e.off && e.ref);
+    const antigas = mapa.filter((e) => !e.ref.topicId || temArquivosForaDoTopico(e.path, e.ref));
+    if (!antigas.length) return { migradas: 0, falhas: 0, total: 0, canaisParaApagar: [] };
+
+    this._migracaoJob = {
+      pastaAtual: 'Preparando Supergrupo...',
+      pastaIdx: 0,
+      totalPastas: antigas.length,
+      arquivosMovidos: 0,
+      arquivosTotal: 0,
+      esperaSeg: 0,
+      etapa: 'iniciando',
+    };
+    this._emit();
+    let migradas = 0;
+    let totalFalhas = 0;
+    const canaisParaApagar = [];
+    try {
+      const forum = await this.pastas._garantirForum();
+      for (let idx = 0; idx < antigas.length; idx++) {
+        const e = antigas[idx];
+        this._migracaoJob = {
+          pastaAtual: e.title || e.path || 'Pasta',
+          pastaIdx: idx + 1,
+          totalPastas: antigas.length,
+          arquivosMovidos: 0,
+          arquivosTotal: 0,
+          esperaSeg: 0,
+          etapa: e.ref.topicId ? 'transferindo' : 'criando-topico',
+        };
+        this._emit();
+        try {
+          const oldRef = e.ref.topicId ? null : e.ref;
+          const refTopico = e.ref.topicId ? e.ref : await this.tg.criarTopico(forum, e.title || 'Pasta');
+          const res = await this.pastas.realocar(e.path, refTopico, ({ movidos, total, esperaSeg }) => {
+            if (this._migracaoJob) {
+              this._migracaoJob.etapa = esperaSeg > 0 ? 'aguardando-flood' : 'transferindo';
+              this._migracaoJob.arquivosMovidos = movidos;
+              this._migracaoJob.arquivosTotal = total;
+              this._migracaoJob.esperaSeg = esperaSeg || 0;
+              this._emit();
+            }
+          });
+          totalFalhas += (res && res.falhas) ? res.falhas : 0;
+
+          if (!res || res.falhas === 0) {
+            e.ref = refTopico;
+            e.lastId = 0;
+            e.at = Date.now();
+            this.index.changed();
+            migradas++;
+            if (oldRef && !oldRef.topicId) {
+              const aindaUsado = [...this.index.nodes.values()].some((n) => n && n.type === 'file'
+                && (n.parts || []).some((pt) => pt.chat && String(pt.chat.id) === String(oldRef.id)));
+              if (!aindaUsado) {
+                canaisParaApagar.push({ title: e.title || e.path, ref: oldRef });
+              }
+            }
+            this.log(`Pasta "${e.title}" transferida com sucesso para tópico no Supergrupo (${res ? res.movidos : 0} arquivo(s)).`);
+          } else {
+            this.log(`Transferência parcial em "${e.title}": ${res.movidos}/${res.total} movidos, ${res.falhas} falharam. Canal antigo mantido intacto.`);
+          }
+        } catch (err) {
+          totalFalhas++;
+          this.log(`Não consegui transferir pasta "${e.title}":`, err.errorMessage || err.message);
+        }
+      }
+      return { migradas, falhas: totalFalhas, total: antigas.length, canaisParaApagar };
+    } finally {
+      this._migracaoJob = null;
+      this._emit();
+    }
+  }
+
+  /** Apaga canais antigos somente após confirmação explícita do usuário e dupla verificação no índice. */
+  async apagarCanaisMigrados(refs = []) {
+    if (!this.tg || !this.tg.peer) throw new Error('Conecte ao Telegram primeiro.');
+    let apagados = 0;
+    let mantidos = 0;
+    for (const ref of refs || []) {
+      if (!ref || !ref.id || ref.topicId) { mantidos++; continue; }
+      const aindaUsado = [...this.index.nodes.values()].some((n) => n && n.type === 'file'
+        && (n.parts || []).some((pt) => pt.chat && String(pt.chat.id) === String(ref.id)));
+      if (aindaUsado) {
+        mantidos++;
+        this.log(`Canal antigo ${ref.id} mantido por segurança (ainda possui arquivos vinculados).`);
+        continue;
+      }
+      try {
+        await this.tg.apagarCanalPartilha(ref);
+        apagados++;
+      } catch (e) {
+        mantidos++;
+        this.log(`Não consegui apagar canal antigo ${ref.id}:`, e.errorMessage || e.message);
       }
     }
     this._emit();
-    return { migradas, apagados, total: antigas.length };
+    return { apagados, mantidos };
   }
 
   setCacheSize(gb) {
