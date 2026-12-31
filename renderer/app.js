@@ -1201,28 +1201,36 @@ function renderPartilha(pt) {
   const bTun = $('badgeStatusTunel');
   if (bTun) {
     if (pt.tunnelStatus === 'ativo') {
-      const prov = pt.tunnelProvider === 'localtunnel' ? 'LocalTunnel' : 'Cloudflare';
+      const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
+        : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
+        : 'Cloudflare';
       bTun.className = 'badge-enc';
       bTun.textContent = `🟢 Túnel HTTPS Público (${prov})`;
       bTun.title = pt.tunnelUrl || '';
     }
     else if (pt.tunnelStatus === 'iniciando') { bTun.className = 'badge-parcial'; bTun.textContent = '🟡 Conectando túnel P2P...'; }
+    else if (pt.tunnelStatus === 'local') { bTun.className = 'badge-normal'; bTun.textContent = '🔒 Apenas Rede Local'; }
     else if (pt.tunnelStatus === 'erro') { bTun.className = 'badge-parcial'; bTun.textContent = '🟠 Rede Local Wi-Fi'; bTun.title = pt.tunnelErro || ''; }
     else { bTun.className = 'badge-normal'; bTun.textContent = 'Túnel P2P sob demanda'; }
   }
   const btRec = $('btReconectarTunel');
   if (btRec) {
     const temWeb = (pt.ativas || []).some((a) => a.modo === 'web');
-    btRec.classList.toggle('oculto', !temWeb && pt.tunnelStatus !== 'erro');
+    btRec.classList.toggle('oculto', (!temWeb && pt.tunnelStatus !== 'erro') || pt.tunnelModo === 'local');
     btRec.disabled = pt.tunnelStatus === 'iniciando';
   }
-  const avLt = $('avisoLocalTunnelIp');
-  if (avLt) {
-    const mostraLt = pt.tunnelStatus === 'ativo' && pt.tunnelProvider === 'localtunnel' && pt.tunnelIp;
-    avLt.classList.toggle('oculto', !mostraLt);
-    if (mostraLt) {
-      avLt.textContent = `ℹ️ Túnel alternativo ativo (Cloudflare indisponível no momento). Se o navegador de quem abrir o link pedir "Tunnel Password", informe: ${pt.tunnelIp}`;
-    }
+  const selModoTun = $('selModoTunelPartilha');
+  if (selModoTun && document.activeElement !== selModoTun && pt.tunnelModo) {
+    selModoTun.value = pt.tunnelModo;
+    if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
+  }
+  if ($('inpCfTunnelUrl') && document.activeElement !== $('inpCfTunnelUrl') && !$('inpCfTunnelUrl').value && pt.cfPublicUrl) {
+    $('inpCfTunnelUrl').value = pt.cfPublicUrl;
+  }
+  if ($('msgErroTunelPartilha')) {
+    const temErro = pt.tunnelStatus === 'erro' && !!pt.tunnelErro;
+    $('msgErroTunelPartilha').classList.toggle('oculto', !temErro);
+    $('msgErroTunelPartilha').textContent = temErro ? pt.tunnelErro : '';
   }
 
   const progCard = $('cartaoPartilhaProg');
@@ -2529,5 +2537,26 @@ if ($('btReconectarTunel')) {
   $('btReconectarTunel').onclick = async () => {
     const url = await chamar($('btReconectarTunel'), 'partilhaReconectarTunel');
     if (url) toast('Túnel público reconectado!');
+  };
+}
+if ($('selModoTunelPartilha')) {
+  $('selModoTunelPartilha').onchange = () => {
+    if ($('boxCfTokenPartilha')) {
+      $('boxCfTokenPartilha').classList.toggle('oculto', $('selModoTunelPartilha').value !== 'cf_token');
+    }
+  };
+}
+if ($('btSalvarModoTunel')) {
+  $('btSalvarModoTunel').onclick = async () => {
+    const modo = $('selModoTunelPartilha')?.value || 'auto';
+    const payload = { modo };
+    if (modo === 'cf_token') {
+      const tk = $('inpCfTunnelToken')?.value.trim();
+      const u = $('inpCfTunnelUrl')?.value.trim();
+      if (tk) payload.cfToken = tk;
+      if (u !== undefined) payload.cfPublicUrl = u;
+    }
+    const ok = await chamar($('btSalvarModoTunel'), 'partilhaConfigTunel', payload);
+    if (ok) toast('Modo do túnel P2P atualizado!');
   };
 }

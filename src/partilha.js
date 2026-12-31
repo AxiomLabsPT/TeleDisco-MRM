@@ -90,10 +90,9 @@ class GerenciadorPartilha {
     this.tunnelProc = null;
     this.tunnelClose = null;
     this.tunnelUrl = null;
-    this.tunnelProvider = null; // 'cloudflare' | 'localtunnel'
-    this.tunnelStatus = 'parado'; // parado | iniciando | ativo | erro
+    this.tunnelProvider = null; // 'cloudflare' | 'cf_http2' | 'cf_token' | 'local'
+    this.tunnelStatus = 'parado'; // parado | iniciando | ativo | local | erro
     this.tunnelErro = '';
-    this.tunnelIp = null;
     this._secretCookie = crypto.randomBytes(32);
     this._tentativasPin = new Map(); // ip:id -> {n, ate}
     this._sessoesDownload = new Map(); // ip:id -> timestamp (evita contar múltiplos Range requests como vários downloads)
@@ -153,7 +152,9 @@ class GerenciadorPartilha {
       tunnelStatus: this.tunnelStatus,
       tunnelUrl: this.tunnelUrl,
       tunnelProvider: this.tunnelProvider,
-      tunnelIp: this.tunnelIp,
+      tunnelModo: this.e.config.tunnelModo || 'auto',
+      cfPublicUrl: this.e.config.cfPublicUrl || '',
+      temCfToken: !!this.e.config.cfToken,
       tunnelErro: this.tunnelErro,
       port: this.port,
       ativas: lista,
@@ -251,19 +252,24 @@ class GerenciadorPartilha {
     });
   }
 
-  async _obterIpPublico() {
-    if (this.tunnelIp) return this.tunnelIp;
-    const ip = await new Promise((resolve) => {
-      const req = https.get('https://api.ipify.org', { agent: false, timeout: 4000 }, (res) => {
-        let b = '';
-        res.on('data', (c) => { b += c; });
-        res.on('end', () => resolve(res.statusCode === 200 ? b.trim() : null));
-      });
-      req.on('error', () => resolve(null));
-      req.on('timeout', () => { try { req.destroy(); } catch {} resolve(null); });
-    });
-    if (ip && /^[0-9a-fA-F:.]{6,45}$/.test(ip)) this.tunnelIp = ip;
-    return this.tunnelIp;
+  setTunnelConfig({ modo, cfToken, cfPublicUrl }) {
+    const modos = ['auto', 'cf_quic', 'cf_http2', 'cf_token', 'local'];
+    this.e.config.tunnelModo = modos.includes(modo) ? modo : 'auto';
+    if (cfToken !== undefined) this.e.config.cfToken = String(cfToken || '').trim();
+    if (cfPublicUrl !== undefined) {
+      const u = String(cfPublicUrl || '').trim().replace(/\/+$/, '');
+      this.e.config.cfPublicUrl = u && /^https:\/\//i.test(u) ? u : '';
+    }
+    this.e.saveConfig(this.e.config);
+    this._pararTunelAtual();
+    this.tunnelStatus = this.e.config.tunnelModo === 'local' ? 'local' : 'parado';
+    this.tunnelErro = '';
+    this.e._emit();
+    const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
+    if (temWebAtiva && this.e.config.tunnelModo !== 'local') {
+      this.garantirTunel(true).catch(() => {});
+    }
+    return this.info();
   }
 
   async _verificarUrlPublica(url, extraHeaders = {}) {
@@ -372,45 +378,75 @@ class GerenciadorPartilha {
     });
   }
 
-  async _tentarLocalTunnel() {
-    let localtunnel;
-    try { localtunnel = require('localtunnel'); } catch { return null; }
-    let tun = null;
-    try {
-      tun = await Promise.race([
-        localtunnel({ port: this.port }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000)),
-      ]);
-      if (!tun || !tun.url) { if (tun) try { tun.close(); } catch {} return null; }
-      const ok = await this._verificarUrlPublica(tun.url, { 'bypass-tunnel-reminder': '1' });
-      if (!ok) {
-        this.log(`LocalTunnel gerou ${tun.url}, mas não respondeu ao ping.`);
-        try { tun.close(); } catch {}
-        return null;
+  async _tentarCloudflareToken(token, publicUrl) {
+    if (!this.cloudflaredPath || !fs.existsSync(this.cloudflaredPath)) return null;
+    if (!token) return null;
+    return new Promise((resolve) => {
+      let proc;
+      try {
+        proc = spawn(this.cloudflaredPath, ['tunnel', '--no-autoupdate', 'run', '--token', token], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (e) {
+        this.log('Erro ao iniciar cloudflared (token):', e.message);
+        return resolve(null);
       }
-      await this._obterIpPublico().catch(() => {});
-      tun.on('error', (e) => this.log('Erro no LocalTunnel:', e.message));
-      tun.on('close', () => {
-        if (this.tunnelUrl === tun.url) {
+      let terminado = false;
+      const concluir = (res) => {
+        if (terminado) return;
+        terminado = true;
+        clearTimeout(timer);
+        if (!res) { try { proc.kill(); } catch {} }
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        this.log('Túnel Cloudflare (Token) não conectou a tempo.');
+        concluir(null);
+      }, 22000);
+      const onOut = async (chunk) => {
+        const txt = chunk.toString('utf8');
+        if (/Registered tunnel connection/i.test(txt) && !terminado) {
+          if (publicUrl) {
+            const ok = await this._verificarUrlPublica(publicUrl);
+            if (!ok) {
+              this.log(`Túnel Cloudflare (Token) conectou, mas ${publicUrl} não respondeu ao /__ping.`);
+              return concluir(null);
+            }
+          }
+          concluir({ url: publicUrl || '', provider: 'cf_token', proc, close: () => { try { proc.kill(); } catch {} } });
+        }
+      };
+      if (proc.stdout) { proc.stdout.on('data', (d) => onOut(d).catch(() => {})); proc.stdout.on('error', () => {}); }
+      if (proc.stderr) { proc.stderr.on('data', (d) => onOut(d).catch(() => {})); proc.stderr.on('error', () => {}); }
+      proc.on('error', (err) => { this.log('Erro no cloudflared (token):', err.message); concluir(null); });
+      proc.on('exit', (code) => {
+        if (!terminado) {
+          this.log(`cloudflared (token) saiu antes de conectar (código ${code}).`);
+          concluir(null);
+        } else if (this.tunnelProc === proc) {
+          this.tunnelProc = null;
           this.tunnelUrl = null;
           this.tunnelProvider = null;
-          this.tunnelClose = null;
           this.tunnelStatus = 'parado';
           this.e._emit();
-          const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
-          if (temWebAtiva) setTimeout(() => this.garantirTunel().catch(() => {}), 2000);
         }
       });
-      return { url: tun.url, provider: 'localtunnel', proc: null, close: () => { try { tun.close(); } catch {} } };
-    } catch (e) {
-      if (tun) try { tun.close(); } catch {}
-      this.log('LocalTunnel falhou:', e.message);
-      return null;
-    }
+    });
   }
 
   async garantirTunel(forcar = false) {
     await this._garantirServidorHttp();
+    const modo = this.e.config.tunnelModo || 'auto';
+    if (modo === 'local') {
+      this._pararTunelAtual();
+      this.tunnelProvider = 'local';
+      this.tunnelStatus = 'local';
+      this.tunnelErro = '';
+      this.e._emit();
+      return null;
+    }
+
     if (!forcar && this.tunnelUrl && (this.tunnelProc || this.tunnelClose)) return this.tunnelUrl;
     if (this._tunnelPromise) return this._tunnelPromise;
 
@@ -421,12 +457,30 @@ class GerenciadorPartilha {
       this.tunnelErro = '';
       this.e._emit();
 
-      // 1. Tenta Cloudflare Quick Tunnel (com verificação real de DNS + HTTPS)
-      let res = await this._tentarCloudflare();
-      // 2. Fallback automático: LocalTunnel (100% Node.js, sem depender da Cloudflare)
-      if (!res) res = await this._tentarLocalTunnel();
-      // 3. Fallback 3: Cloudflare em modo HTTP/2 IPv4 (para redes que bloqueiam QUIC/UDP)
-      if (!res) res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
+      let res = null;
+      if (modo === 'cf_token') {
+        const tok = this.e.config.cfToken || '';
+        const pub = this.e.config.cfPublicUrl || '';
+        if (!tok || !pub) {
+          this.tunnelStatus = 'erro';
+          this.tunnelErro = 'Configure o Token e a URL pública HTTPS do seu túnel Cloudflare nas opções acima.';
+          this.e._emit();
+          return null;
+        }
+        res = await this._tentarCloudflareToken(tok, pub);
+      } else if (modo === 'cf_quic') {
+        res = await this._tentarCloudflare();
+      } else if (modo === 'cf_http2') {
+        res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
+        if (res) res.provider = 'cf_http2';
+      } else {
+        // 'auto': Cloudflare QUIC -> fallback Cloudflare HTTP/2 IPv4 (100% sem expor IP público)
+        res = await this._tentarCloudflare();
+        if (!res) {
+          res = await this._tentarCloudflare(['--protocol', 'http2', '--edge-ip-version', '4']);
+          if (res) res.provider = 'cf_http2';
+        }
+      }
 
       if (res && res.url) {
         this.tunnelUrl = res.url;
@@ -441,8 +495,10 @@ class GerenciadorPartilha {
       }
 
       this.tunnelStatus = 'erro';
-      this.tunnelErro = 'Não foi possível abrir nenhum túnel público (apenas link de rede local Wi-Fi disponível).';
-      this.log('Todos os provedores de túnel P2P falharam; mantendo apenas link local.');
+      this.tunnelErro = modo === 'cf_token'
+        ? 'Não foi possível ligar o túnel Cloudflare com esse Token/URL.'
+        : 'A Cloudflare (trycloudflare.com) não respondeu no DNS neste momento. Use o Passe TeleDisco (via Telegram, 100% privado), Rede Local ou um Token Cloudflare próprio.';
+      this.log('Túnel público indisponível; mantendo apenas link local (sem expor IP público).');
       this.e._emit();
       return null;
     })().finally(() => { this._tunnelPromise = null; });
@@ -991,7 +1047,13 @@ class GerenciadorPartilha {
 
   _responderHtml(res, status, titulo, corpo) {
     if (res.destroyed || res.writableEnded) return;
-    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+    });
     res.end(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)} — TeleDisco MRM</title>
 <style>
 :root{--f:#0e1621;--p:#17212b;--p2:#1f2d3b;--b:#253445;--t:#f5f7fa;--s:#8b9eb0;--a:#2aabee;--a2:#229ed9}

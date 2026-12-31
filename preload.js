@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('api', {
   escolherPastaPartilha: call('escolherPastaPartilha'),
   revogarPartilha: call('revogarPartilha'),
   partilhaReconectarTunel: call('partilhaReconectarTunel'),
+  partilhaConfigTunel: call('partilhaConfigTunel'),
   receberPasse: call('receberPasse'),
   salvarArquivoTdShare: call('salvarArquivoTdShare'),
   abrirArquivoTdShare: call('abrirArquivoTdShare'),

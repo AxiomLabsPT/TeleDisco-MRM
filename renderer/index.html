@@ -550,8 +550,28 @@
             title="Forçar nova ligação do túnel público P2P">🔄 Reconectar túnel</button>
         </div>
       </div>
-      <div class="dica oculto" id="avisoLocalTunnelIp"
-        style="margin:-6px 0 12px;padding:8px 12px;border-radius:10px;background:rgba(42,171,238,0.08);border:1px solid rgba(42,171,238,0.28)">
+      <div class="cartao" style="padding:12px 14px;margin-bottom:14px">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
+          <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P (privacidade máxima — sem expor IP)
+            <select id="selModoTunelPartilha">
+              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
+              <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
+              <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
+              <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
+              <option value="local">Apenas Rede Local Wi-Fi (sem túnel externo)</option>
+            </select>
+          </label>
+          <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar modo</button>
+        </div>
+        <div class="grade-2 oculto" id="boxCfTokenPartilha" style="margin-top:10px">
+          <label>Token do Túnel Cloudflare (Zero Trust)
+            <input id="inpCfTunnelToken" type="password" placeholder="eyJhIjoi...">
+          </label>
+          <label>URL pública HTTPS configurada no túnel
+            <input id="inpCfTunnelUrl" type="url" placeholder="https://partilha.seudominio.com">
+          </label>
+        </div>
+        <p class="dica oculto" id="msgErroTunelPartilha" style="margin:8px 0 0;color:#ff9e9e"></p>
       </div>
 
       <div class="cartao oculto" id="cartaoPartilhaProg">

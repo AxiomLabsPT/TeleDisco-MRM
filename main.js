@@ -469,6 +469,7 @@ ipcMain.handle('escolherPastaPartilha', wrap(async () => {
 }));
 ipcMain.handle('revogarPartilha', wrap((id) => engine.partilha.revogar(id)));
 ipcMain.handle('partilhaReconectarTunel', wrap(() => engine.partilha.garantirTunel(true)));
+ipcMain.handle('partilhaConfigTunel', wrap((o) => engine.partilha.setTunnelConfig(o || {})));
 ipcMain.handle('receberPasse', wrap((o) => {
   const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Partilhas');
   return engine.partilha.receberPasse({ ...o, pastaLocal: o.pastaLocal || pastaPadrao });

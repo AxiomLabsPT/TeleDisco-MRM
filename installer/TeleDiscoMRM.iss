@@ -1,5 +1,5 @@
 #define AppName "TeleDisco MRM"
-#define AppVersion "1.1.5"
+#define AppVersion "1.1.6"
 #define AppPublisher "FrameForge-Beta / TheKillerMRM"
 #define AppExeName "TeleDisco MRM.exe"
 
@@ -14,7 +14,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64
-OutputDir=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\releases-v1.1.5
+OutputDir=C:\Users\TheKillerMRM\Desktop\O projeto em teste\TeleDisco-MRM\releases-v1.1.6
 OutputBaseFilename=TeleDisco-MRM-Setup
 Compression=lzma2/fast
 SolidCompression=yes
