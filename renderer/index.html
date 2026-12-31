@@ -536,69 +536,39 @@
       </div>
     </section>
 
-    <!-- Partilha de Arquivos (P2P Link Web Temporário + Passe TeleDisco + Receber Partilha) -->
+    <!-- Partilha de Arquivos (P2P Link Web Temporário + Passe TeleDisco + Receber Partilha + Novos Transportes) -->
     <section id="telaPartilha" class="tela oculto">
       <div class="topo-secao topo-com-acao">
         <div>
           <h1>Partilha de Arquivos</h1>
-          <p class="sub">Compartilhe arquivos ou pastas inteiras com prazo de expiração, limite de downloads e senha
-            opcional.</p>
+          <p class="sub">Partilha encriptada de ponta a ponta (E2EE) com escolha clara de formato e privacidade de IP.</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge-ok" id="badgeFormatoAtivoPartilha">Formato: Link Web / Cloudflare</span>
           <span class="badge-normal" id="badgeStatusTunel">Túnel P2P sob demanda</span>
           <button type="button" class="sec oculto" id="btReconectarTunel" style="padding:5px 10px;font-size:12px"
             title="Forçar nova ligação do túnel público P2P">🔄 Reconectar túnel</button>
         </div>
       </div>
+
+      <!-- Privacidade Global compacta -->
       <div class="cartao" style="padding:12px 14px;margin-bottom:14px">
-        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
-          <label style="flex:1 1 260px;margin:0">Modo do túnel público P2P
-            <select id="selModoTunelPartilha">
-              <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2, sem expor IP)</option>
-              <option value="tor">🧅 Modo Cebola / Tor (.onion — 100% anônimo, mais lento)</option>
-              <option value="ipv6">🌐 IPv6 Direto (sem túnel externo — expõe apenas IPv6, abre em qualquer navegador)</option>
-              <option value="localtunnel">🌍 LocalTunnel Público (https://...loca.lt — abre em qualquer navegador, pode expor IP)</option>
-              <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
-              <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
-              <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
-              <option value="local">Apenas Rede Local Wi-Fi (sem túnel externo)</option>
-            </select>
-          </label>
-          <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar modo</button>
-        </div>
-
-        <div class="oculto" id="boxTorOnionPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(155,89,182,0.1);border:1px solid rgba(155,89,182,0.35)">
-          <p class="dica" style="margin:0;color:var(--texto)"><b>🧅 Modo Cebola (Tor) selecionado (desligado por padrão):</b> oculta <b>100% do seu IP público</b> sem precisar de domínio ou conta, mas <b>pode reduzir a velocidade</b>. Quem receber pode abrir no <b>Tor Browser</b> ou colar direto aqui no TeleDisco MRM em <b>Receber de um Amigo → 🧅 Baixar link Cebola (.onion)</b>.</p>
-        </div>
-
-        <div class="oculto" id="boxIpv6Partilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(42,171,238,0.1);border:1px solid rgba(42,171,238,0.35)">
-          <p class="dica" style="margin:0;color:var(--texto)"><b>🌐 Modo IPv6 Direto:</b> usa o seu endereço <b>IPv6</b> diretamente sem passar por servidores externos (sem limite de banda e sem expor IPv4). Abre em qualquer navegador normal, desde que o amigo e o seu roteador/firewall permitam ligações IPv6.</p>
-        </div>
-
-        <div class="oculto" id="boxLocalTunnelPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(241,196,15,0.1);border:1px solid rgba(241,196,15,0.35)">
-          <p class="dica" style="margin:0;color:var(--texto)"><b>🌍 Modo LocalTunnel Público:</b> gera um link <code>https://...loca.lt</code> instantâneo que abre em qualquer navegador normal (PC ou telemóvel), <b>mas pode expor o seu IP público</b> na verificação inicial do LocalTunnel. Use apenas com pessoas de confiança.</p>
-        </div>
-
-        <div class="oculto" id="boxCfTokenPartilha" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fundo);border:1px solid var(--borda)">
-          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
-            <span class="dica" style="margin:0"><b>Porta fixa local para apontar na Cloudflare:</b> <code id="lblCfLocalService">http://127.0.0.1:53094</code></span>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="sec" id="btCopiarCfLocalService" style="padding:5px 10px;font-size:12px">📋 Copiar URL local</button>
-              <button type="button" class="prim" id="btAbrirPainelCloudflare" style="padding:5px 12px;font-size:12px">🌐 Criar Túnel na Cloudflare</button>
-            </div>
-          </div>
-          <div class="grade-2">
-            <label>Token do Túnel Cloudflare (Zero Trust)
-              <input id="inpCfTunnelToken" type="password" placeholder="eyJhIjoi...">
+        <div class="priv-barra">
+          <div class="priv-opcoes">
+            <label class="priv-pilula">
+              <input type="radio" name="optPrivacidadeGlobal" value="estrito" id="optPrivEstrito" checked>
+              <b>🛡 Estrito (Ocultar IP)</b>
+              <span class="badge-ok">Oculta IP</span>
             </label>
-            <label>URL pública HTTPS configurada no túnel
-              <input id="inpCfTunnelUrl" type="url" placeholder="https://partilha.seudominio.com">
+            <label class="priv-pilula">
+              <input type="radio" name="optPrivacidadeGlobal" value="direto" id="optPrivDireto">
+              <b>⚡ Direto (Mais rápido)</b>
+              <span class="badge-aviso">Expõe IP</span>
             </label>
           </div>
-          <p class="dica" style="margin:8px 0 0"><b>Passo a passo rápido:</b> 1) Clique em <b>Criar Túnel na Cloudflare</b> → <b>Networks → Tunnels → Create a tunnel → Cloudflared</b>. 2) Cole o <b>Token</b> acima. 3) Em <b>Public Hostname</b>, aponte seu domínio para <code id="lblCfLocalService2">http://127.0.0.1:53094</code> e cole a URL HTTPS ao lado.</p>
+          <button type="button" class="sec" id="btSalvarPrivacidade">Aplicar privacidade</button>
         </div>
-
-        <p class="dica oculto" id="msgErroTunelPartilha" style="margin:8px 0 0;color:#ff9e9e"></p>
+        <p class="dica" style="margin:8px 0 0"><b>Estrito:</b> só túneis sem expor o teu IP (Link Web/Cloudflare, Tor <code>.onion</code>, Passe <code>.tdshare</code>). <b>Direto:</b> desbloqueia todos os formatos rápidos (Torrent, DHT, libp2p, IPv6, LocalTunnel, IPFS, ZeroNet).</p>
       </div>
 
       <div class="cartao oculto" id="cartaoPartilhaProg">
@@ -607,15 +577,17 @@
         <p class="dica" id="partilhaProgInfo"></p>
       </div>
 
+      <!-- 5 Sub-abas -->
       <div class="subabas" role="tablist">
-        <button type="button" class="subaba-part ativo" data-subpart="nova">Nova Partilha</button>
-        <button type="button" class="subaba-part" data-subpart="ativas">Partilhas Ativas (<span
-            id="numPartilhasAtivas">0</span>)</button>
-        <button type="button" class="subaba-part" data-subpart="receber">Receber de um Amigo</button>
+        <button type="button" class="subaba-part ativo" data-subpart="enviar">📤 Envios</button>
+        <button type="button" class="subaba-part" data-subpart="transferencias">⬇ Transferências</button>
+        <button type="button" class="subaba-part" data-subpart="ativas">📋 Partilhas Ativas</button>
+        <button type="button" class="subaba-part" data-subpart="receber">📥 Receber</button>
+        <button type="button" class="subaba-part" data-subpart="configuracoes">⚙ Configurações</button>
       </div>
 
-      <!-- Sub-aba 1: Nova Partilha -->
-      <div class="painel-subaba" data-painelpart="nova">
+      <!-- Sub-aba 1: Enviar -->
+      <div class="painel-subaba" data-painelpart="enviar">
         <div class="cartao explorer-card">
           <div class="cartao-cab">
             <h2>1. Escolha o arquivo ou pasta para partilhar</h2>
@@ -642,40 +614,57 @@
         </div>
 
         <div class="cartao">
-          <h2>2. Como deseja partilhar?</h2>
-          <div class="grade-3">
-            <label class="modo-card selecionado" id="cardModoPartWeb">
-              <div class="modo-topo">
-                <input type="radio" name="optModoPartilha" value="web" checked>
-                <b>🌐 Link Direto P2P no Navegador</b>
-              </div>
-              <p class="dica">Gera um link HTTPS público que seu amigo abre direto no navegador (PC ou celular) sem
-                instalar nada, com player de vídeo e download <code>.zip</code> para pastas. Exige que seu TeleDisco MRM
-                esteja aberto.</p>
-            </label>
-            <label class="modo-card" id="cardModoPartTd">
-              <div class="modo-topo">
-                <input type="radio" name="optModoPartilha" value="tdshare">
-                <b>⚡ Passe TeleDisco (funciona com PC desligado)</b>
-              </div>
-              <p class="dica">Para amigos que também têm o TeleDisco MRM: cria um passe criptografado
-                <code>.tdshare</code> na nuvem que seu amigo baixa mesmo com seu computador desligado, apagando tudo ao
-                expirar.
-              </p>
-            </label>
-            <label class="modo-card" id="cardModoPartTorrent">
-              <div class="modo-topo">
-                <input type="radio" name="optModoPartilha" value="torrent">
-                <b>🧲 Torrent / Magnet (direto P2P)</b>
-              </div>
-              <p class="dica">Gera link <code>magnet:</code> e arquivo <code>.torrent</code> e faz seeding direto pelo
-                app (compatível com qBittorrent/WebTorrent). <b>Aviso:</b> expõe seu IP público aos peers (use VPN se
-                desejar privacidade).
-              </p>
-            </label>
+          <h2>2. Escolha o formato da partilha</h2>
+          <div class="grade-4" id="gradeProtocoloEnviar">
+            <!-- Preenchido dinamicamente via JS com PROTOCOLOS_INFO -->
           </div>
 
-          <div class="grade">
+          <div class="tunel-inline" id="wrapTunelWebInline">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
+              <label style="flex:1 1 260px;margin:0">Modo do Túnel Web (usado no Link Web)
+                <select id="selModoTunelPartilha">
+                  <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2, sem expor IP)</option>
+                  <option value="tor">🧅 Modo Cebola / Tor (.onion — 100% anônimo)</option>
+                  <option value="ipv6">🌐 IPv6 Direto (sem túnel externo — expõe IPv6)</option>
+                  <option value="localtunnel">🌍 LocalTunnel Público (https://...loca.lt — pode expor IP)</option>
+                  <option value="cf_quic">Cloudflare Quick Tunnel (QUIC/UDP)</option>
+                  <option value="cf_http2">Cloudflare Quick Tunnel (HTTP/2 IPv4)</option>
+                  <option value="cf_token">Cloudflare Túnel Próprio (Token + Domínio)</option>
+                  <option value="local">Apenas Rede Local Wi-Fi (sem túnel externo)</option>
+                </select>
+              </label>
+              <button type="button" class="sec" id="btSalvarModoTunel" style="height:38px">Aplicar túnel</button>
+            </div>
+            <div class="oculto" id="boxTorOnionPartilha">
+              <p class="dica" style="margin:0;color:var(--texto)"><b>🧅 Modo Cebola (Tor):</b> oculta <b>100% do seu IP público</b>. Abre no Tor Browser ou em <b>Receber</b> no TeleDisco MRM.</p>
+            </div>
+            <div class="oculto" id="boxIpv6Partilha">
+              <p class="dica" style="margin:0;color:var(--texto)"><b>🌐 IPv6 Direto:</b> usa o seu IPv6 sem servidores externos (expõe IPv6, abre em qualquer navegador).</p>
+            </div>
+            <div class="oculto" id="boxLocalTunnelPartilha">
+              <p class="dica" style="margin:0;color:var(--texto)"><b>🌍 LocalTunnel Público:</b> gera link <code>https://...loca.lt</code> instantâneo (pode expor IP).</p>
+            </div>
+            <div class="oculto" id="boxCfTokenPartilha">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <span class="dica" style="margin:0"><b>Porta fixa local:</b> <code id="lblCfLocalService">http://127.0.0.1:53094</code></span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="sec" id="btCopiarCfLocalService" style="padding:5px 10px;font-size:12px">📋 Copiar URL local</button>
+                  <button type="button" class="prim" id="btAbrirPainelCloudflare" style="padding:5px 12px;font-size:12px">🌐 Criar Túnel na Cloudflare</button>
+                </div>
+              </div>
+              <div class="grade-2">
+                <label>Token Cloudflare
+                  <input id="inpCfTunnelToken" type="password" placeholder="eyJhIjoi...">
+                </label>
+                <label>URL pública HTTPS
+                  <input id="inpCfTunnelUrl" type="url" placeholder="https://seu-dominio.com">
+                </label>
+              </div>
+            </div>
+            <p class="dica oculto" id="msgErroTunelPartilha" style="margin:0;color:#ff9e9e"></p>
+          </div>
+
+          <div class="grade" style="margin-top:12px">
             <label>Prazo de expiração
               <select id="optPartExpira">
                 <option value="1">1 hora</option>
@@ -700,7 +689,7 @@
                 <option value="100">100 downloads</option>
               </select>
             </label>
-            <label>PIN / Senha opcional
+            <label>PIN / Senha (apenas Web e Passe)
               <input id="optPartPin" type="text" maxlength="64" autocomplete="off"
                 placeholder="Deixe vazio para acesso sem senha">
             </label>
@@ -712,11 +701,11 @@
         </div>
       </div>
 
-      <!-- Sub-aba 2: Partilhas Ativas -->
+      <!-- Sub-aba: Partilhas Ativas -->
       <div class="painel-subaba oculto" data-painelpart="ativas">
         <div class="cartao">
           <div class="cartao-cab">
-            <h2>Links e Passes Ativos</h2>
+            <h2>📋 Arquivos que estou a partilhar</h2>
           </div>
           <div class="partilhas-lista" id="listaPartilhasAtivas">
             <p class="vazio">Nenhuma partilha ativa no momento.</p>
@@ -724,24 +713,23 @@
         </div>
       </div>
 
-      <!-- Sub-aba 3: Receber Partilha de um Amigo -->
+      <!-- Sub-aba 2: Receber -->
       <div class="painel-subaba oculto" data-painelpart="receber">
         <div class="cartao">
-          <h2>Receber Passe TeleDisco (.tdshare)</h2>
-          <p class="dica">Cole abaixo o código <code>TDSHARE1:...</code> enviado pelo seu amigo ou carregue o arquivo
-            <code>.tdshare</code>.
-          </p>
-          <div class="acoes">
+          <h2>Receber partilha (link único)</h2>
+          <p class="dica">Cole qualquer link suportado abaixo: <code>TDSHARE1:</code>, <code>magnet:</code> / <code>.torrent</code>, <code>.onion</code>, <code>.i2p</code>, <code>tdlp2p:</code>, <code>tdipfs:</code>, <code>tdzero:</code>.</p>
+          <div class="acoes" style="margin-bottom:8px">
             <button type="button" class="sec" id="btCarregarArqTdShare">Carregar arquivo .tdshare</button>
+            <button type="button" class="sec" id="btEscolherArqTorrent">Escolher .torrent...</button>
           </div>
-          <label>Código do Passe TeleDisco
-            <textarea id="inpCodigoReceber" rows="3" placeholder="TDSHARE1:..." spellcheck="false"></textarea>
+          <label>Link / Código da partilha
+            <textarea id="inpLinkReceber" rows="3" placeholder="TDSHARE1:... ou magnet:?xt=... ou http://....onion/s/... ou tdlp2p:... ou tdipfs:... ou tdzero:..." spellcheck="false"></textarea>
           </label>
           <div class="grade-2">
-            <label>PIN / Senha (se o amigo protegeu com senha)
+            <label>PIN / Senha (se protegido)
               <input id="inpPinReceber" type="text" autocomplete="off" placeholder="Opcional">
             </label>
-            <label>Onde guardar os arquivos recebidos
+            <label>Onde guardar
               <select id="optDestinoReceber">
                 <option value="pc">Salvar numa pasta do meu computador</option>
                 <option value="unidade">Guardar direto na minha unidade TeleDisco (\Recebidos)</option>
@@ -750,43 +738,161 @@
           </div>
           <label id="wrapPastaReceberPc">Pasta de destino no PC
             <div class="linha-compacta">
-              <input id="inpPastaReceberPc" type="text" placeholder="Padrão (Downloads\TeleDisco-Partilhas)" readonly>
+              <input id="inpPastaReceberPc" type="text" placeholder="Padrão (Downloads\TeleDisco-Recebidos)" readonly>
               <button type="button" class="sec" id="btEscolherPastaReceber">Escolher...</button>
             </div>
           </label>
+          <div id="infoLinkReceber" class="dica oculto" style="margin:8px 0 0"></div>
           <div class="acoes">
-            <button type="button" class="prim" id="btBaixarPasseAmigo">⬇ Receber e Baixar</button>
+            <button type="button" class="prim" id="btBaixarLinkUnico">⬇ Receber e Baixar</button>
           </div>
         </div>
+      </div>
 
+      <!-- Sub-aba 3: Transferências -->
+      <div class="painel-subaba oculto" data-painelpart="transferencias">
         <div class="cartao">
-          <h2>🧲 Baixar por Magnet / Torrent</h2>
-          <p class="dica">Cole um link <code>magnet:?xt=...</code> ou escolha um arquivo <code>.torrent</code> para
-            baixar diretamente para o computador.</p>
-          <div class="linha-compacta">
-            <input id="inpMagnetReceber" type="text" placeholder="magnet:?xt=urn:btih:... ou caminho do .torrent"
-              spellcheck="false">
-            <button type="button" class="sec" id="btEscolherArqTorrent">Escolher .torrent...</button>
+          <div class="cartao-cab">
+            <h2>Transferências Ativas / Recentes</h2>
+            <button type="button" class="sec" id="btLimparTransferenciasConcluidas">Limpar concluídas</button>
           </div>
-          <div class="acoes" style="margin-top:10px">
-            <button type="button" class="prim" id="btBaixarTorrentAmigo">⬇ Baixar Torrent</button>
+          <div class="transf-lista" id="listaTransferencias">
+            <p class="vazio">Nenhuma transferência no momento.</p>
           </div>
         </div>
+      </div>
 
+      <!-- Sub-aba 4: Configurações -->
+      <div class="painel-subaba oculto" data-painelpart="configuracoes">
         <div class="cartao">
-          <h2>🧅 Baixar link Cebola (.onion)</h2>
-          <p class="dica">Cole um link <code>http://....onion/s/...</code> gerado pelo Modo Cebola (Tor). O próprio TeleDisco MRM usa o Tor embutido para baixar sem precisar do Tor Browser.</p>
+          <h2>🔐 Geral &amp; Criptografia</h2>
           <div class="grade-2">
-            <label>Link Cebola (.onion)
-              <input id="inpOnionReceber" type="text" placeholder="http://xxxx.onion/s/..." spellcheck="false">
+            <label>Tamanho dos chunks (MB)
+              <select id="cfgChunksMB">
+                <option value="4">4 MB</option>
+                <option value="8" selected>8 MB</option>
+                <option value="16">16 MB</option>
+              </select>
             </label>
-            <label>PIN / Senha (se houver)
-              <input id="inpOnionPinReceber" type="text" autocomplete="off" placeholder="Opcional">
+            <label class="chave"><input type="checkbox" id="cfgRetomadaAuto" checked> Retomada automática ao reiniciar</label>
+            <label>Limite de banda (KB/s, 0 = ilimitado)
+              <input id="cfgBandaKBps" type="number" min="0" value="0" step="100">
+            </label>
+            <label>Pasta temporária (opcional)
+              <div class="linha-compacta">
+                <input id="cfgPastaTemp" type="text" placeholder="Padrão (dataDir/temp)" readonly>
+                <button type="button" class="sec" id="btEscolherPastaTemp">Escolher...</button>
+              </div>
             </label>
           </div>
-          <div class="acoes" style="margin-top:10px">
-            <button type="button" class="prim" id="btBaixarOnionAmigo">⬇ Baixar via Tor (.onion)</button>
+        </div>
+
+        <div class="cartao">
+          <h2>🛡 Privacidade &amp; Proxy SOCKS5</h2>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:8px">
+            <label class="chave"><input type="checkbox" id="cfgSocksAtivo"> Proxy SOCKS5 ativo</label>
+            <label class="chave"><input type="checkbox" id="cfgSocksForcarTcp" checked> Forçar TCP (bloqueia UDP)</label>
+            <label class="chave"><input type="checkbox" id="cfgKillSwitch" checked> Kill-switch (bloqueia se proxy cair)</label>
+            <button type="button" class="sec" id="btTestarProxy">Testar proxy</button>
+            <button type="button" class="sec" id="btSalvarProxy">Salvar proxy</button>
           </div>
+          <div class="grade-2">
+            <label>Host SOCKS5
+              <input id="cfgSocksHost" type="text" value="127.0.0.1" placeholder="127.0.0.1">
+            </label>
+            <label>Porta SOCKS5
+              <input id="cfgSocksPort" type="number" min="1" max="65535" value="40000">
+            </label>
+          </div>
+          <p class="dica" style="margin:8px 0 0"><b>⚠ Aviso:</b> Cloudflare WARP expõe porta SOCKS5 em <code>127.0.0.1:40000</code>. Ative o proxy, Forçar TCP e Kill-switch para que <b>nenhum tráfego</b> vaze fora do túnel WARP. Com proxy ativo + Kill-switch, protocolos que usam UDP/TCP direto (Torrent, DHT, libp2p direto, ZeroNet, IPFS direto) serão <b>bloqueados</b> para não vazar seu IP real.</p>
+        </div>
+
+        <div class="cartao">
+          <h2>🌐 Túneis Existentes (Web)</h2>
+          <details open>
+            <summary style="cursor:pointer;font-weight:600">Configurar túnel para Link Direto Web</summary>
+            <div style="margin-top:8px">
+              <label>Modo do túnel
+                <select id="cfgTunnelModo">
+                  <option value="auto">Automático Seguro (Cloudflare QUIC → HTTP/2)</option>
+                  <option value="cf_quic">Cloudflare QUIC</option>
+                  <option value="cf_http2">Cloudflare HTTP/2</option>
+                  <option value="cf_token">Cloudflare Token</option>
+                  <option value="tor">Tor (.onion)</option>
+                  <option value="ipv6">IPv6 Direto</option>
+                  <option value="localtunnel">LocalTunnel</option>
+                  <option value="local">Rede Local</option>
+                </select>
+              </label>
+              <div class="grade-2" id="cfgCfTokenFields" style="display:none">
+                <label>Token Cloudflare
+                  <input id="cfgCfToken" type="password" placeholder="Token do túnel">
+                </label>
+                <label>URL pública HTTPS
+                  <input id="cfgCfUrl" type="url" placeholder="https://seu-dominio.com">
+                </label>
+              </div>
+              <button type="button" class="sec" id="btSalvarTunnelModo">Salvar modo</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="cartao">
+          <h2>🔬 Novos Protocolos (Avançado)</h2>
+          <details>
+            <summary style="cursor:pointer;font-weight:600">Configurar libp2p / IPFS / ZeroNet / I2P</summary>
+            <div style="margin-top:8px;display:flex;flex-direction:column;gap:10px">
+              <div class="grade-2">
+                <label>libp2p Relay multiaddr (p2p-circuit)
+                  <input id="cfgLibp2pRelay" type="text" placeholder="/dns4/relay.example.com/tcp/443/wss/p2p/12D3KooW..." style="font-family:monospace">
+                </label>
+                <label class="chave"><input type="checkbox" id="cfgLibp2pRelayOnly"> Apenas relay (Estrito)</label>
+              </div>
+              <label>libp2p Bootstrap multiaddrs (opcional)
+                <input id="cfgLibp2pBootstrap" type="text" placeholder="/dns4/bootstrap.libp2p.io/tcp/443/wss/p2p/12D3KooW...,/ip4/1.2.3.4/tcp/4001/p2p/..." style="font-family:monospace; width:100%">
+              </label>
+              <div class="grade-2">
+                <label>IPFS Kubo API
+                  <input id="cfgIpfsApi" type="text" value="http://127.0.0.1:5001" placeholder="http://127.0.0.1:5001">
+                </label>
+                <label class="chave"><input type="checkbox" id="cfgIpfsAtravesProxy"> IPFS via proxy/Tor/VPN (obrigatório no Estrito)</label>
+              </div>
+              <div class="grade-2">
+                <label>ZeroNet UI Server URL
+                  <input id="cfgZeronetUrl" type="text" value="http://127.0.0.1:43110" placeholder="http://127.0.0.1:43110">
+                </label>
+                <label>ZeroNet Site (ex.: 1Abc...xyz)
+                  <input id="cfgZeronetSite" type="text" placeholder="Seu endereço .bit ZeroNet">
+                </label>
+              </div>
+              <label>ZeroNet wrapper_key (opcional, auto-detecta se vazio)
+                <input id="cfgZeronetWrapperKey" type="text" placeholder="wrapper_key do ZeroNet local">
+              </label>
+              <div class="grade-2">
+                <label>I2P SAM Host
+                  <input id="cfgI2pHost" type="text" value="127.0.0.1" placeholder="127.0.0.1">
+                </label>
+                <label>I2P SAM Porta
+                  <input id="cfgI2pPort" type="number" min="1" max="65535" value="7656">
+                </label>
+              </div>
+              <button type="button" class="sec" id="btSalvarNovosProtocolos">Salvar configurações</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="cartao">
+          <h2>🔌 NAT / UPnP (apenas modo Direto)</h2>
+          <details open>
+            <summary style="cursor:pointer;font-weight:600">Configuração de travessia NAT</summary>
+            <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+              <label class="chave"><input type="checkbox" id="cfgNatUpnp" checked> UPnP</label>
+              <label class="chave"><input type="checkbox" id="cfgNatPmp" checked> NAT-PMP / PCP</label>
+              <label class="chave"><input type="checkbox" id="cfgNatHolePunch" checked> Hole Punching (AutoNAT/DCUtR)</label>
+              <button type="button" class="sec" id="btSalvarNAT">Salvar NAT</button>
+            </div>
+            <p class="dica" style="margin:8px 0 0"><b>Modo Estrito:</b> NENHUM NAT/UPnP/DCUtR — usa apenas I2P → Tor v3 → libp2p relay → SOCKS5 local. <b>Modo Direto:</b> tenta UPnP → NAT-PMP/PCP → hole punching. Com proxy ativo + Forçar TCP, UDP é bloqueado.</p>
+          </details>
         </div>
       </div>
     </section>

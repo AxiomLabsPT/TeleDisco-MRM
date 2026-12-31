@@ -1,6 +1,7 @@
 'use strict';
 // Partilha P2P de arquivos e pastas com expiração, limite de downloads, PIN/senha,
-// Link Direto Web (Cloudflare Quick Tunnel + Rede Local + Streaming ZIP) e Passe TeleDisco (.tdshare offline do remetente).
+// Link Direto Web (Cloudflare Quick Tunnel + Rede Local + Streaming ZIP), Passe TeleDisco (.tdshare offline do remetente),
+// e novos transportes: libp2p, IPFS, DHT/P2P, Torrent E2EE, ZeroNet, I2P — com E2EE obrigatória, chunks 4/8/16 MB e retomada.
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -15,15 +16,25 @@ const { norm, keyOf, baseOf } = require('./index-store');
 const { validarChave, criarTransformCripto } = require('./cripto');
 const { PART_SIZE } = require('./webdav');
 const E2E_CLIENT_JS = require('./p2p-e2e-client');
+const streamMod = require('./partilha-stream');
+const { ProxySocks, cfgProxy } = require('./partilha-proxy');
+const { normalizarModoPrivacidade, cadeiaFallback, travessiaNAT } = require('./partilha-nat');
+const { ClienteI2P } = require('./partilha-i2p');
+const {
+  GerenciadorTransportes,
+  analisarLink,
+  avaliarLink,
+  PROTOCOLOS_INFO,
+  protocoloExpoeIP,
+  validarPrivacidade,
+  montarFragmentoChave,
+  removerFragmento,
+  extrairChaveDeLink,
+} = require('./partilha-transportes');
+
+const { empacotarStream, extrairStream, verificarChunkEmDisco, normalizarManifest, decriptarMeta, nomeSeguro, erroAborto, normalizarChunkMB, caminhoChunk } = streamMod;
 
 const PREFERRED_P2P_PORT = 53094;
-const TORRENT_TRACKERS = [
-  'udp://tracker.opentrackr.org:1337/announce',
-  'udp://open.stealth.si:80/announce',
-  'udp://tracker.torrent.eu.org:451/announce',
-  'udp://exodus.desync.com:6969/announce',
-  'wss://tracker.openwebtorrent.com',
-];
 
 const esc = (s) => String(s || '').replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&#39;', '"': '&quot;' }[c]));
 const fmtBytes = (b) => {
@@ -94,14 +105,17 @@ class GerenciadorPartilha {
     this.cloudflaredPath = cloudflaredPath;
     this.torPath = torPath;
     this.arqStore = path.join(dataDir, 'partilhas.json');
+    this.arqTrans = path.join(dataDir, 'transferencias.json');
     this.partilhas = new Map(); // id -> share
+    this._transferencias = new Map(); // id -> transfer
     this._carregar();
+    this._carregarTransferencias();
     this.httpServer = null;
     this.port = 0;
     this.tunnelProc = null;
     this.tunnelClose = null;
     this.tunnelUrl = null;
-    this.tunnelProvider = null; // 'cloudflare' | 'cf_http2' | 'cf_token' | 'local'
+    this.tunnelProvider = null; // 'cloudflare' | 'cf_http2' | 'cf_token' | 'local' | 'i2p'
     this.tunnelStatus = 'parado'; // parado | iniciando | ativo | local | erro
     this.tunnelErro = '';
     this._secretCookie = crypto.randomBytes(32);
@@ -111,6 +125,15 @@ class GerenciadorPartilha {
     this._torrentsAtivos = new Map(); // id -> WebTorrent.Torrent
     this._torClient = null;
     this._torClientPromise = null;
+    this._i2p = null;
+    this.proxy = new ProxySocks(() => this.e.config, (...a) => this.log(...a));
+    this.transportes = new GerenciadorTransportes({
+      configRef: () => this.e.config,
+      proxy: this.proxy,
+      log: (...a) => this.log(...a),
+      onState: () => this.e._emit(),
+      dataDir,
+    });
     this._tLimpeza = setInterval(() => this._verificarExpiradas().catch(() => {}), 30 * 1000);
   }
 
@@ -133,6 +156,45 @@ class GerenciadorPartilha {
     } catch {}
   }
 
+  _carregarTransferencias() {
+    try {
+      const arr = JSON.parse(fs.readFileSync(this.arqTrans, 'utf8'));
+      if (Array.isArray(arr)) for (const t of arr) if (t && t.id) this._transferencias.set(t.id, t);
+    } catch {}
+  }
+
+  _salvarTransferencias() {
+    try {
+      const tmp = this.arqTrans + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify([...this._transferencias.values()], null, 2), 'utf8');
+      fs.renameSync(tmp, this.arqTrans);
+    } catch {}
+  }
+
+  _listarTransferenciasInfo() {
+    return [...this._transferencias.values()]
+      .sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0))
+      .map((t) => ({
+        id: t.id,
+        tipo: t.tipo, // 'enviar' | 'receber'
+        protocolo: t.protocolo,
+        nome: t.nome,
+        bytes: t.bytes || 0,
+        total: t.total || 0,
+        estado: t.estado, // 'ativa' | 'pausada' | 'concluida' | 'erro' | 'cancelada'
+        etapa: t.etapa || '',
+        done: t.done || 0,
+        velocidade: t.velocidade || 0,
+        criadoEm: t.criadoEm,
+        atualizadoEm: t.atualizadoEm,
+        destino: t.destino,
+        pastaFinal: t.pastaFinal,
+        erro: t.erro || null,
+        expõeIp: t.expõeIp || false,
+        privacidade: t.privacidade || 'estrito',
+      }));
+  }
+
   info() {
     const lanIp = ipLocalLAN();
     const lista = [...this.partilhas.values()]
@@ -143,11 +205,42 @@ class GerenciadorPartilha {
         const urlLocal = this.port && s.modo === 'web' ? `http://${lanIp}:${this.port}/s/${s.token}${frag}` : null;
         const urlPublica = this.tunnelUrl && s.modo === 'web' ? `${this.tunnelUrl}/s/${s.token}${frag}` : null;
         const wt = s.modo === 'torrent' ? this._torrentsAtivos.get(s.id) : null;
+        let link = null, codigoTdShare = null, magnetURI = null, infoHash = null, urlLocal2 = null, urlPublica2 = null, descriptor = null, shareId = null, streamDir = null, tunelModo = null, exposicao = null, privacidade = null, e2e = false;
+        if (s.modo === 'web') {
+          link = urlPublica || urlLocal;
+          e2e = !!s.e2eKey;
+          tunelModo = this.e.config.tunnelModo || 'auto';
+          const ctx = { config: this.e.config, privacidade: normalizarModoPrivacidade(this.e.config.privacidadePadrao), tunnelModo: tunelModo };
+          exposicao = protocoloExpoeIP('web', ctx) ? 'Expõe IP' : 'Oculta IP';
+          privacidade = normalizarModoPrivacidade(this.e.config.privacidadePadrao);
+        } else if (s.modo === 'tdshare') {
+          codigoTdShare = s.codigoTdShare;
+          e2e = true;
+          exposicao = 'Oculta IP';
+          privacidade = 'estrito';
+        } else if (s.modo === 'torrent') {
+          magnetURI = s.magnetURI;
+          infoHash = s.infoHash;
+          e2e = !!s.e2eKey;
+          exposicao = 'Expõe IP';
+          privacidade = 'direto';
+        } else if (['libp2p', 'ipfs', 'dht', 'zeronet'].includes(s.modo)) {
+          link = s.link || null;
+          descriptor = s.descriptor || null;
+          shareId = s.shareId || s.id;
+          streamDir = s.streamDir || null;
+          e2e = true;
+          const ctx = { config: this.e.config, privacidade: s.privacidade || 'estrito', tunnelModo: null };
+          exposicao = protocoloExpoeIP(s.modo, ctx) ? 'Expõe IP' : 'Oculta IP';
+          privacidade = s.privacidade || 'estrito';
+          tunelModo = s.tunelModo || null;
+        }
         return {
           id: s.id,
-          modo: s.modo, // 'web' | 'tdshare' | 'torrent'
+          modo: s.modo,
+          protocolo: s.modo,
           origem: s.origem || 'td',
-          e2e: !!s.e2eKey,
+          e2e,
           path: s.path,
           nome: s.nome,
           isDir: !!s.isDir,
@@ -159,21 +252,49 @@ class GerenciadorPartilha {
           downloads: s.downloads || 0,
           temPin: !!s.pinHash,
           expirada,
-          urlPublica,
-          urlLocal,
-          codigoTdShare: s.codigoTdShare || null,
-          magnetURI: s.magnetURI || null,
-          infoHash: s.infoHash || null,
+          link,
+          codigoTdShare,
+          magnetURI,
+          infoHash,
+          urlPublica: urlPublica2,
+          urlLocal: urlLocal2,
+          descriptor,
+          shareId,
+          streamDir,
+          tunelModo,
+          exposicao,
+          privacidade,
           temTorrentFile: !!s.torrentFileB64,
           torrentPeers: wt ? wt.numPeers : 0,
           torrentUploaded: wt ? wt.uploaded : 0,
         };
       });
     return {
+      privacidadePadrao: normalizarModoPrivacidade(this.e.config.privacidadePadrao),
+      proxy: this.proxy.info(),
+      nat: this.transportes.natInfo(),
+      protocolos: PROTOCOLOS_INFO,
+      transferencias: this._listarTransferenciasInfo(),
+      chunksMB: normalizarChunkMB(this.e.config.chunksMB),
+      retomadaAuto: this.e.config.retomadaAuto !== false,
+      tunnelModo: this.e.config.tunnelModo || 'auto',
+      i2p: this._i2p ? { ativo: true, endereco: this._i2p.endereco } : { ativo: false },
+      socksAtivo: !!this.e.config.socksAtivo,
+      socksHost: this.e.config.socksHost || '127.0.0.1',
+      socksPort: this.e.config.socksPort || 40000,
+      socksForcarTcp: this.e.config.socksForcarTcp !== false,
+      killSwitch: this.e.config.killSwitch !== false,
+      libp2pRelay: this.e.config.libp2pRelay || '',
+      libp2pRelayOnly: !!this.e.config.libp2pRelayOnly,
+      libp2pBootstrap: this.e.config.libp2pBootstrap || '',
+      ipfsApi: this.e.config.ipfsApi || 'http://127.0.0.1:5001',
+      ipfsAtravesProxy: !!this.e.config.ipfsAtravesProxy,
+      zeronetUrl: this.e.config.zeronetUrl || 'http://127.0.0.1:43110',
+      zeronetSite: this.e.config.zeronetSite || '',
+      zeronetWrapperKey: this.e.config.zeronetWrapperKey || '',
       tunnelStatus: this.tunnelStatus,
       tunnelUrl: this.tunnelUrl,
       tunnelProvider: this.tunnelProvider,
-      tunnelModo: this.e.config.tunnelModo || 'auto',
       cfPublicUrl: this.e.config.cfPublicUrl || '',
       temCfToken: !!this.e.config.cfToken,
       tunnelErro: this.tunnelErro,
@@ -192,13 +313,30 @@ class GerenciadorPartilha {
 
   async iniciarSeNecessario() {
     await this._verificarExpiradas();
+    await this.proxy.verificar();
     const temWebAtiva = [...this.partilhas.values()].some((s) => s.modo === 'web' && !this._estaExpirada(s));
     if (temWebAtiva) this.garantirTunel().catch(() => {});
     for (const s of this.partilhas.values()) {
-      if (s.modo === 'torrent' && !this._estaExpirada(s)) {
-        const alvo = s.stageTarget || s.path;
-        if (alvo && fs.existsSync(alvo)) {
-          this._iniciarSeedTorrent(s.id, alvo, s.nome).catch(() => {});
+      if (!this._estaExpirada(s)) {
+        if (s.modo === 'torrent') {
+          const alvo = s.stageTarget || s.path;
+          if (alvo && fs.existsSync(alvo)) {
+            this._iniciarSeedTorrent(s.id, alvo, s.nome).catch(() => {});
+          }
+        } else if (['libp2p', 'ipfs', 'dht', 'zeronet'].includes(s.modo) && s.streamDir && fs.existsSync(path.join(s.streamDir, 'manifest.json'))) {
+          const manPath = path.join(s.streamDir, 'manifest.json');
+          let manifest;
+          try { manifest = JSON.parse(await fs.promises.readFile(manPath, 'utf8')); } catch { continue; }
+          const ok = await this.transportes.republicarStream({ protocolo: s.modo, shareId: s.id, streamDir: s.streamDir, manifest, privacidade: s.privacidade || 'estrito' });
+          if (!ok) this.log(`Falha ao reativar partilha ${s.modo}: ${s.nome}`);
+        }
+      }
+    }
+    // Retomar transferências pendentes se habilitado
+    if (this.e.config.retomadaAuto !== false) {
+      for (const t of this._transferencias.values()) {
+        if (t.estado === 'pausada' || (t.estado === 'ativa' && t.protocolo && ['libp2p', 'ipfs', 'dht', 'torrent', 'zeronet'].includes(t.protocolo))) {
+          this._retomarTransferencia(t.id).catch(() => {});
         }
       }
     }
@@ -225,6 +363,12 @@ class GerenciadorPartilha {
         s.canalApagado = true;
       }
       if (s.modo === 'torrent') this._pararTorrentShare(s);
+      if (['libp2p', 'ipfs', 'dht', 'zeronet'].includes(s.modo)) {
+        try { await this.transportes.pararPublicacao(s.modo, s.id); } catch {}
+        if (s.streamDir && fs.existsSync(s.streamDir)) {
+          try { await fs.promises.rm(s.streamDir, { recursive: true, force: true }); } catch {}
+        }
+      }
       this.partilhas.delete(id);
       mudou = true;
       this.log(`Partilha expirada e encerrada: ${s.nome}`);
@@ -817,12 +961,11 @@ class GerenciadorPartilha {
     }
   }
 
-  async criarPartilha({ path: alvoPath, origem = 'td', modo = 'web', expiraHoras = 24, maxDownloads = 0, pin = '' }) {
+  async criarPartilha({ path: alvoPath, origem = 'td', modo = 'web', expiraHoras = 24, maxDownloads = 0, pin = '', privacidade = null, tunel = null }) {
     origem = origem === 'pc' ? 'pc' : 'td';
     if (!this.tg || !this.tg.peer) throw new Error('Conecte ao Telegram primeiro.');
     const col = this._coletarArquivos(alvoPath, origem);
     const { node, isDir, arquivos, bytes } = col;
-    // Se algum arquivo estiver criptografado na unidade, confere se a senha local está configurada
     if (arquivos.some((x) => x.node.enc)) {
       const sLocal = this.e.config.cryptoSenha || '';
       if (!sLocal) throw new Error('Esta seleção contém arquivos criptografados: configure sua senha em Configurações primeiro.');
@@ -836,12 +979,23 @@ class GerenciadorPartilha {
     const pinData = pinClean ? hashPin(pinClean) : null;
     const nome = col.nome || (node.path === '/' ? 'Disco Completo' : baseOf(node.path));
     const id = crypto.randomBytes(6).toString('hex');
+    const priv = normalizarModoPrivacidade(privacidade || this.e.config.privacidadePadrao);
+    const tunnelModo = tunel || this.e.config.tunnelModo || 'auto';
 
-    if (modo === 'web') {
+    // Modos existentes preservados
+    if (modo === 'web' || modo === 'tor') {
+      const tunelEfetivo = modo === 'tor' ? 'tor' : tunnelModo;
+      if (modo === 'tor' && this.e.config.tunnelModo !== 'tor') {
+        this.e.config.tunnelModo = 'tor';
+        this.e.saveConfig(this.e.config);
+        this._pararTunelAtual();
+      }
+      validarPrivacidade({ protocolo: modo === 'tor' ? 'tor' : 'web', privacidade: priv, config: this.e.config, tunnelModo: tunelEfetivo });
       const token = crypto.randomBytes(18).toString('base64url');
       const registro = {
         id,
         modo: 'web',
+        subModo: modo,
         origem,
         e2eKey: crypto.randomBytes(32).toString('hex'),
         token,
@@ -860,12 +1014,13 @@ class GerenciadorPartilha {
       this.partilhas.set(id, registro);
       this._salvar();
       await this.garantirTunel();
-      this.log(`Partilha P2P Web criada para "${nome}" (${hrs > 0 ? hrs + 'h' : 'sem expiração'}).`);
+      this.log(`Partilha P2P ${modo === 'tor' ? 'Tor (.onion)' : 'Web'} criada para "${nome}" (${hrs > 0 ? hrs + 'h' : 'sem expiração'}).`);
       this.e._emit();
       return this.info().ativas.find((x) => x.id === id);
     }
 
     if (modo === 'torrent') {
+      if (priv === 'estrito') throw new Error('Modo Estrito (Ocultar IP) não permite Torrent direto. Use o modo Direto ou outro protocolo.');
       let seedTarget = node.path;
       let stageDir = null;
       let stageTarget = null;
@@ -908,7 +1063,6 @@ class GerenciadorPartilha {
           this.e._emit();
         }
       }
-
       const tInfo = await this._iniciarSeedTorrent(id, seedTarget, nome);
       const registro = {
         id,
@@ -928,6 +1082,8 @@ class GerenciadorPartilha {
         torrentFileB64: tInfo.torrentFileB64,
         stageDir,
         stageTarget,
+        privacidade: 'direto',
+        exposicao: 'Expõe IP',
       };
       this.partilhas.set(id, registro);
       this._salvar();
@@ -936,130 +1092,204 @@ class GerenciadorPartilha {
       return this.info().ativas.find((x) => x.id === id);
     }
 
-    // Modo 2: Passe TeleDisco-para-TeleDisco (.tdshare — funciona mesmo com o PC do remetente desligado)
-    if (this._criandoPasse) throw new Error('Já existe um Passe TeleDisco sendo preparado. Aguarde concluir.');
-    this._criandoPasse = true;
-    this._prog = { etapa: `Criando canal temporário para "${nome}"...`, done: 0, total: bytes };
-    this.e._emit();
+    if (modo === 'tdshare') {
+      if (this._criandoPasse) throw new Error('Já existe um Passe TeleDisco sendo preparado. Aguarde concluir.');
+      this._criandoPasse = true;
+      this._prog = { etapa: `Criando canal temporário para "${nome}"...`, done: 0, total: bytes };
+      this.e._emit();
 
-    let channelRef = null;
-    try {
-      const ch = await this.tg.criarCanalPartilha({
-        titulo: nome,
-        expireDate: expiresAt,
-        usageLimit: maxDl > 0 ? maxDl : undefined,
-      });
-      channelRef = ch.ref;
-      const shareKey = crypto.randomBytes(32);
-      const ramKB = Math.max(512, Math.min(2097152, Number(this.e.config.ramUploadKB) || 131072));
-      const senhaLocal = this.e.config.cryptoSenha || '';
-      const itensPasse = [];
-      let globalDone = 0;
+      let channelRef = null;
+      try {
+        const ch = await this.tg.criarCanalPartilha({
+          titulo: nome,
+          expireDate: expiresAt,
+          usageLimit: maxDl > 0 ? maxDl : undefined,
+        });
+        channelRef = ch.ref;
+        const shareKey = crypto.randomBytes(32);
+        const ramKB = Math.max(512, Math.min(2097152, Number(this.e.config.ramUploadKB) || 131072));
+        const senhaLocal = this.e.config.cryptoSenha || '';
+        const itensPasse = [];
+        let globalDone = 0;
 
-      for (let idxArq = 0; idxArq < arquivos.length; idxArq++) {
-        const { rel, node: arqNode } = arquivos[idxArq];
-        const fSize = arqNode.size || 0;
-        const fIv = crypto.randomBytes(16);
-        if (fSize === 0 || (!arqNode.local && (!arqNode.parts || !arqNode.parts.length))) {
-          itensPasse.push({ rel, size: 0, iv: fIv.toString('hex'), parts: [] });
-          continue;
-        }
-
-        let decipherLocal = null;
-        if (arqNode.enc) {
-          const kLocal = validarChave(senhaLocal, arqNode.enc);
-          decipherLocal = criarTransformCripto(kLocal, arqNode.enc, 0);
-        }
-        const cipherShare = criarTransformCripto(shareKey, { alg: 'aes-256-ctr', iv: fIv.toString('hex') }, 0);
-        const self = this;
-        async function* lerClaro() {
-          yield* self._lerItem(arqNode, 0, fSize - 1);
-        }
-        const it = lerClaro()[Symbol.asyncIterator]();
-        let pending = Buffer.alloc(0);
-        const readExact = async (n) => {
-          const chunks = [];
-          let got = 0;
-          if (pending.length) {
-            if (pending.length >= n) {
-              const out = pending.subarray(0, n);
-              pending = pending.subarray(n);
-              return cipherShare.update(out);
-            }
-            chunks.push(pending);
-            got += pending.length;
-            pending = Buffer.alloc(0);
+        for (let idxArq = 0; idxArq < arquivos.length; idxArq++) {
+          const { rel, node: arqNode } = arquivos[idxArq];
+          const fSize = arqNode.size || 0;
+          const fIv = crypto.randomBytes(16);
+          if (fSize === 0 || (!arqNode.local && (!arqNode.parts || !arqNode.parts.length))) {
+            itensPasse.push({ rel, size: 0, iv: fIv.toString('hex'), parts: [] });
+            continue;
           }
-          while (got < n) {
-            const { value, done } = await it.next();
-            if (done) throw new Error('Leitura interrompida ao preparar partilha.');
-            const b = Buffer.isBuffer(value) ? value : Buffer.from(value);
-            const need = n - got;
-            if (b.length > need) {
-              chunks.push(b.subarray(0, need));
-              pending = b.subarray(need);
-              got += need;
-            } else {
-              chunks.push(b);
-              got += b.length;
-            }
+
+          let decipherLocal = null;
+          if (arqNode.enc) {
+            const kLocal = validarChave(senhaLocal, arqNode.enc);
+            decipherLocal = criarTransformCripto(kLocal, arqNode.enc, 0);
           }
-          const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, n);
-          return cipherShare.update(raw);
+          const cipherShare = criarTransformCripto(shareKey, { alg: 'aes-256-ctr', iv: fIv.toString('hex') }, 0);
+          const self = this;
+          async function* lerClaro() {
+            yield* self._lerItem(arqNode, 0, fSize - 1);
+          }
+          const it = lerClaro()[Symbol.asyncIterator]();
+          let pending = Buffer.alloc(0);
+          const readExact = async (n) => {
+            const chunks = [];
+            let got = 0;
+            if (pending.length) {
+              if (pending.length >= n) {
+                const out = pending.subarray(0, n);
+                pending = pending.subarray(n);
+                return cipherShare.update(out);
+              }
+              chunks.push(pending);
+              got += pending.length;
+              pending = Buffer.alloc(0);
+            }
+            while (got < n) {
+              const { value, done } = await it.next();
+              if (done) throw new Error('Leitura interrompida ao preparar partilha.');
+              const b = Buffer.isBuffer(value) ? value : Buffer.from(value);
+              const need = n - got;
+              if (b.length > need) {
+                chunks.push(b.subarray(0, need));
+                pending = b.subarray(need);
+                got += need;
+              } else {
+                chunks.push(b);
+                got += b.length;
+              }
+            }
+            const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, n);
+            return cipherShare.update(raw);
+          };
+
+          const numParts = Math.ceil(fSize / PART_SIZE);
+          const novasPartes = [];
+          let sentArq = 0;
+          for (let p = 0; p < numParts; p++) {
+            const pLen = Math.min(PART_SIZE, fSize - sentArq);
+            const pName = `${crypto.randomBytes(5).toString('hex')}.p${String(p + 1).padStart(3, '0')}.tds`;
+            const r = await this.tg.uploadStreamPart(readExact, pLen, pName, '🔗 Passe TeleDisco MRM', (frac) => {
+              this._prog = {
+                etapa: `Preparando passe (${idxArq + 1}/${arquivos.length}): ${baseOf(rel)}`,
+                done: globalDone + sentArq + Math.round(frac * pLen),
+                total: bytes,
+              };
+              this.e._emit();
+            }, channelRef, ramKB);
+            sentArq += pLen;
+            novasPartes.push({ msgId: r.msgId, size: pLen });
+          }
+          globalDone += fSize;
+          itensPasse.push({ rel, size: fSize, iv: fIv.toString('hex'), parts: novasPartes });
+        }
+
+        const coreObj = {
+          v: 1,
+          nome,
+          isDir,
+          bytes,
+          expiresAt,
+          inviteHash: ch.inviteHash,
+          shareKey: shareKey.toString('hex'),
+          itens: itensPasse,
         };
-
-        const numParts = Math.ceil(fSize / PART_SIZE);
-        const novasPartes = [];
-        let sentArq = 0;
-        for (let p = 0; p < numParts; p++) {
-          const pLen = Math.min(PART_SIZE, fSize - sentArq);
-          const pName = `${crypto.randomBytes(5).toString('hex')}.p${String(p + 1).padStart(3, '0')}.tds`;
-          const r = await this.tg.uploadStreamPart(readExact, pLen, pName, '🔗 Passe TeleDisco MRM', (frac) => {
-            this._prog = {
-              etapa: `Preparando passe (${idxArq + 1}/${arquivos.length}): ${baseOf(rel)}`,
-              done: globalDone + sentArq + Math.round(frac * pLen),
-              total: bytes,
-            };
-            this.e._emit();
-          }, channelRef, ramKB);
-          sentArq += pLen;
-          novasPartes.push({ msgId: r.msgId, size: pLen });
+        const comprimido = zlib.deflateRawSync(Buffer.from(JSON.stringify(coreObj), 'utf8'));
+        let envelope;
+        if (pinClean) {
+          const pSalt = crypto.randomBytes(16);
+          const pIv = crypto.randomBytes(12);
+          const pKey = crypto.scryptSync(pinClean, pSalt, 32);
+          const gcm = crypto.createCipheriv('aes-256-gcm', pKey, pIv);
+          const ct = Buffer.concat([gcm.update(comprimido), gcm.final()]);
+          const tag = gcm.getAuthTag();
+          envelope = { p: 1, s: pSalt.toString('base64url'), i: pIv.toString('base64url'), t: tag.toString('base64url'), d: ct.toString('base64url') };
+        } else {
+          envelope = { p: 0, d: comprimido.toString('base64url') };
         }
-        globalDone += fSize;
-        itensPasse.push({ rel, size: fSize, iv: fIv.toString('hex'), parts: novasPartes });
-      }
+        const codigoTdShare = 'TDSHARE1:' + Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url');
 
-      // Empacota o código TDSHARE1 (cifrado com AES-256-GCM se tiver PIN!)
-      const coreObj = {
-        v: 1,
+        const registro = {
+          id,
+          modo: 'tdshare',
+          origem,
+          path: node.path,
+          nome,
+          isDir,
+          bytes,
+          totalItens: arquivos.length,
+          criadoEm: Date.now(),
+          expiresAt,
+          maxDownloads: maxDl,
+          downloads: 0,
+          pinHash: pinData ? pinData.hash : null,
+          channelRef,
+          codigoTdShare,
+          privacidade: 'estrito',
+          exposicao: 'Oculta IP',
+        };
+        this.partilhas.set(id, registro);
+        this._salvar();
+        this.log(`Passe TeleDisco criado para "${nome}" (funciona mesmo com seu PC desligado).`);
+        return this.info().ativas.find((x) => x.id === id);
+      } catch (e) {
+        if (channelRef) await this.tg.apagarCanalPartilha(channelRef).catch(() => {});
+        throw e;
+      } finally {
+        this._criandoPasse = false;
+        this._prog = null;
+        this.e._emit();
+      }
+    }
+
+    // Novos modos de streaming E2EE
+    if (['libp2p', 'ipfs', 'dht', 'zeronet'].includes(modo)) {
+      if (pinClean) throw new Error('PIN disponível apenas em Link Direto Web e Passe TeleDisco.');
+      validarPrivacidade({ protocolo: modo, privacidade: priv, config: this.e.config, tunnelModo });
+
+      this._prog = { etapa: `Empacotando "${nome}" em chunks E2EE (${normalizarChunkMB(this.e.config.chunksMB)} MB)...`, done: 0, total: bytes };
+      this.e._emit();
+
+      const streamDir = path.join(this.dataDir, 'streams', id);
+      const key = crypto.randomBytes(32);
+      const manifest = await empacotarStream({
+        dir: streamDir,
         nome,
         isDir,
-        bytes,
-        expiresAt,
-        inviteHash: ch.inviteHash,
-        shareKey: shareKey.toString('hex'),
-        itens: itensPasse,
-      };
-      const comprimido = zlib.deflateRawSync(Buffer.from(JSON.stringify(coreObj), 'utf8'));
-      let envelope;
-      if (pinClean) {
-        const pSalt = crypto.randomBytes(16);
-        const pIv = crypto.randomBytes(12);
-        const pKey = crypto.scryptSync(pinClean, pSalt, 32);
-        const gcm = crypto.createCipheriv('aes-256-gcm', pKey, pIv);
-        const ct = Buffer.concat([gcm.update(comprimido), gcm.final()]);
-        const tag = gcm.getAuthTag();
-        envelope = { p: 1, s: pSalt.toString('base64url'), i: pIv.toString('base64url'), t: tag.toString('base64url'), d: ct.toString('base64url') };
-      } else {
-        envelope = { p: 0, d: comprimido.toString('base64url') };
-      }
-      const codigoTdShare = 'TDSHARE1:' + Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url');
+        itens: arquivos.map(({ rel, node }) => ({ rel, size: Number(node.size) || 0 })),
+        abrirItem: (it) => {
+          const arq = arquivos.find((a) => a.rel === it.rel);
+          return arq ? this._lerItem(arq.node, 0, it.size - 1) : (async function* () {})();
+        },
+        chunkMB: normalizarChunkMB(this.e.config.chunksMB),
+        key,
+        onProgress: (p) => { this._prog = p; this.e._emit(); },
+        signal: { aborted: false },
+      });
+
+      const { link, descriptor, exposicao: exp, parar } = await this.transportes.publicarStream({
+        protocolo: modo,
+        shareId: id,
+        nome,
+        streamDir,
+        manifest,
+        key,
+        privacidade: priv,
+        tunnelModo,
+      });
 
       const registro = {
         id,
-        modo: 'tdshare',
+        modo,
+        protocolo: modo,
         origem,
-        path: node.path,
+        privacidade: priv,
+        exposicao: exp.exposicao,
+        link,
+        descriptor,
+        shareId: id,
+        streamDir,
         nome,
         isDir,
         bytes,
@@ -1069,21 +1299,18 @@ class GerenciadorPartilha {
         maxDownloads: maxDl,
         downloads: 0,
         pinHash: pinData ? pinData.hash : null,
-        channelRef,
-        codigoTdShare,
+        tunelModo: tunnelModo,
+        e2e: true,
+        hasKey: false, // chave só no link #k=, não persistida
       };
       this.partilhas.set(id, registro);
       this._salvar();
-      this.log(`Passe TeleDisco criado para "${nome}" (funciona mesmo com seu PC desligado).`);
-      return this.info().ativas.find((x) => x.id === id);
-    } catch (e) {
-      if (channelRef) await this.tg.apagarCanalPartilha(channelRef).catch(() => {});
-      throw e;
-    } finally {
-      this._criandoPasse = false;
-      this._prog = null;
+      this.log(`Partilha ${modo} criada para "${nome}" (${exp.exposicao}). Link: ${link}`);
       this.e._emit();
+      return this.info().ativas.find((x) => x.id === id);
     }
+
+    throw new Error('Modo de partilha desconhecido: ' + modo);
   }
 
   /** Recebe e baixa um Passe TeleDisco (TDSHARE1:... ou arquivo .tdshare) enviado por um amigo. */
@@ -1409,7 +1636,7 @@ class GerenciadorPartilha {
         method,
         headers: {
           Host: u.host,
-          'User-Agent': 'TeleDisco-MRM/1.2',
+          'User-Agent': 'TeleDisco-MRM/1.3',
           ...headers,
         },
         createConnection: (_opts, cb) => {
@@ -1613,6 +1840,301 @@ class GerenciadorPartilha {
     }
   }
 
+  // ==================== Recebimento unificado e gerenciamento de transferências ====================
+  async avaliarLink(texto) {
+    return avaliarLink(texto, this.e.config);
+  }
+
+  async receberLink({ texto, pin = '', destinoModo = 'pc', pastaLocal = '' }) {
+    const a = analisarLink(texto);
+    if (a.protocolo === 'desconhecido') throw new Error('Link não reconhecido. Formatos aceitos: TDSHARE1:, magnet:/tddht (magnet sem tracker), .onion, .i2p, tdlp2p:, tdipfs:/CID, tdzero: ou arquivo .torrent.');
+    const cfg = this.e.config;
+    const priv = normalizarModoPrivacidade(cfg.privacidadePadrao);
+    const tunnelModo = cfg.tunnelModo || 'auto';
+
+    // Delega para métodos existentes
+    if (a.protocolo === 'tdshare') return this.receberPasse({ codigo: texto, pin, destinoModo, pastaLocal });
+    if (a.protocolo === 'tor') return this.receberOnion({ url: a.descriptor.url, pin, pastaLocal });
+    if (a.protocolo === 'torrent' && !a.stream) return this.receberTorrent({ fonte: a.descriptor.magnet || a.descriptor.arquivo, pastaLocal });
+
+    // Novos protocolos de stream E2EE: libp2p, ipfs, dht, torrent (stream), zeronet, i2p
+    const key = extrairChaveDeLink(texto);
+    if (!key) throw new Error('Link sem chave #k= de descriptografia. Peça ao remetente o link completo.');
+
+    // Valida privacidade para o receptor
+    const regra = validarPrivacidade({ protocolo: a.protocolo, privacidade: priv, config: cfg, tunnelModo });
+    if (regra.exposicao === 'Expõe IP' && priv === 'estrito') {
+      throw new Error(`Modo Estrito (Ocultar IP) não permite receber via ${a.protocolo.toUpperCase()} (expõe IP). Mude para o modo Direto nas configurações.`);
+    }
+
+    const transferId = crypto.randomBytes(8).toString('hex');
+    const workDir = path.join(this.dataDir, 'transfers', transferId);
+    fs.mkdirSync(workDir, { recursive: true });
+
+    const transfer = {
+      id: transferId,
+      tipo: 'receber',
+      protocolo: a.protocolo,
+      link: texto,
+      keyB64: key.toString('base64'),
+      nome: a.descriptor?.shareId || a.descriptor?.cid || a.descriptor?.infoHash || 'stream',
+      bytes: 0,
+      total: 0,
+      estado: 'ativa',
+      etapa: 'Conectando...',
+      done: 0,
+      velocidade: 0,
+      criadoEm: Date.now(),
+      atualizadoEm: Date.now(),
+      destino: destinoModo,
+      pastaLocal,
+      pastaFinal: null,
+      erro: null,
+      expõeIp: regra.exposicao === 'Expõe IP',
+      privacidade: priv,
+      _abort: new AbortController(),
+    };
+    this._transferencias.set(transferId, transfer);
+    this._salvarTransferencias();
+    this.e._emit();
+
+    this._executarTransferencia(transferId, a, key, workDir).catch((e) => {
+      const t = this._transferencias.get(transferId);
+      if (t) { t.estado = 'erro'; t.erro = e.message || String(e); t.atualizadoEm = Date.now(); this._salvarTransferencias(); this.e._emit(); }
+    });
+
+    return { id: transferId, estado: 'ativa' };
+  }
+
+  async _executarTransferencia(transferId, analise, key, workDir) {
+    const t = this._transferencias.get(transferId);
+    if (!t) return;
+    const { protocolo, descriptor } = analise;
+
+    try {
+      t.etapa = `Obtendo manifesto (${protocolo})...`;
+      t.atualizadoEm = Date.now();
+      this.e._emit();
+
+      const fonte = await this.transportes.abrirFonte({ protocolo, descriptor, signal: t._abort.signal, onProgress: (p) => {
+        t.etapa = p.etapa; t.done = p.done; t.total = p.total; t.velocidade = p.velocidade || 0; t.atualizadoEm = Date.now(); this.e._emit();
+      }, workDir });
+
+      const manifest = normalizarManifest(fonte.manifest);
+      t.total = manifest.totalBytes;
+      t.bytes = manifest.totalBytes;
+      t.nome = manifest.meta?.nome || t.nome;
+      t.atualizadoEm = Date.now();
+      this.e._emit();
+
+      // Baixa chunks faltantes
+      const chunksDir = path.join(workDir, 'chunks');
+      fs.mkdirSync(chunksDir, { recursive: true });
+
+      let lastEmit = 0;
+      for (let i = 0; i < manifest.totalChunks; i++) {
+        if (t._abort.signal.aborted) throw erroAborto();
+        if (t.estado === 'pausada') {
+          t.etapa = 'Pausada';
+          t.atualizadoEm = Date.now();
+          this.e._emit();
+          await new Promise((r) => { const chk = setInterval(() => { const tt = this._transferencias.get(transferId); if (!tt || tt.estado !== 'pausada') { clearInterval(chk); r(); } }, 500); });
+          if (t._abort.signal.aborted) throw erroAborto();
+        }
+        if (t.estado === 'cancelada') throw erroAborto();
+
+        const chunkPath = caminhoChunk(workDir, i);
+        const jaTem = await verificarChunkEmDisco(workDir, i, key, manifest);
+        if (!jaTem) {
+          t.etapa = `Baixando chunk ${i + 1}/${manifest.totalChunks}...`;
+          const buf = await fonte.fetchChunk(i, t._abort.signal);
+          await fs.promises.writeFile(chunkPath, buf);
+          // Verifica integridade
+          await verificarChunkEmDisco(workDir, i, key, manifest);
+        }
+        t.done += tamanhoChunkPlano(manifest, i);
+        const agora = Date.now();
+        if (agora - lastEmit > 250 || i === manifest.totalChunks - 1) {
+          lastEmit = agora;
+          t.velocidade = t.done / Math.max(1, (agora - t.criadoEm) / 1000);
+          t.atualizadoEm = agora;
+          this.e._emit();
+        }
+      }
+
+      // Extrai para destino final
+      t.etapa = 'Extraindo arquivos...';
+      t.atualizadoEm = Date.now();
+      this.e._emit();
+
+      const destinoFinal = t.destino === 'unidade' ? null : (t.pastaLocal || path.join(os.homedir(), 'Downloads', 'TeleDisco-Recebidos'));
+      if (destinoFinal) fs.mkdirSync(destinoFinal, { recursive: true });
+
+      const res = await extrairStream({
+        dir: workDir,
+        key,
+        manifest,
+        destino: destinoFinal || '/tmp', // se unidade, extrai para temp e importa depois
+        onProgress: (p) => { t.etapa = p.etapa; t.done = p.done; t.atualizadoEm = Date.now(); this.e._emit(); },
+        signal: t._abort.signal,
+      });
+
+      t.pastaFinal = res.destinoBase;
+      t.estado = 'concluida';
+      t.etapa = 'Concluído';
+      t.done = t.total;
+      t.atualizadoEm = Date.now();
+      this._salvarTransferencias();
+      this.e._emit();
+
+      // Se destino for unidade, importar (simplificado: apenas notifica)
+      if (t.destino === 'unidade') {
+        // TODO: implementar importação para unidade se necessário
+      }
+    } catch (e) {
+      if (e.name === 'AbortError' || e.code === 'ABORT_ERR') {
+        t.estado = t.estado === 'pausada' ? 'pausada' : 'cancelada';
+      } else {
+        t.estado = 'erro';
+        t.erro = e.message || String(e);
+      }
+      t.atualizadoEm = Date.now();
+      this._salvarTransferencias();
+      this.e._emit();
+      throw e;
+    }
+  }
+
+  listarTransferencias() {
+    return this._listarTransferenciasInfo();
+  }
+
+  pausarTransferencia(id) {
+    const t = this._transferencias.get(id);
+    if (!t || !['ativa'].includes(t.estado)) return false;
+    t.estado = 'pausada';
+    t.atualizadoEm = Date.now();
+    this._salvarTransferencias();
+    this.e._emit();
+    return true;
+  }
+
+  retomarTransferencia(id) {
+    const t = this._transferencias.get(id);
+    if (!t || !['pausada'].includes(t.estado)) return false;
+    t.estado = 'ativa';
+    t.atualizadoEm = Date.now();
+    this._salvarTransferencias();
+    this.e._emit();
+    // Re-inicia o loop de download
+    const a = analisarLink(t.link);
+    const key = extrairChaveDeLink(t.link);
+    if (!key) return false;
+    const workDir = path.join(this.dataDir, 'transfers', id);
+    this._executarTransferencia(id, a, key, workDir).catch(() => {});
+    return true;
+  }
+
+  cancelarTransferencia(id) {
+    const t = this._transferencias.get(id);
+    if (!t || ['concluida', 'cancelada', 'erro'].includes(t.estado)) return false;
+    t.estado = 'cancelada';
+    t._abort.abort();
+    t.atualizadoEm = Date.now();
+    this._salvarTransferencias();
+    this.e._emit();
+    return true;
+  }
+
+  removerTransferencia(id) {
+    const t = this._transferencias.get(id);
+    if (!t) return false;
+    if (['ativa', 'pausada'].includes(t.estado)) {
+      t._abort.abort();
+    }
+    // Limpa pasta de trabalho
+    const workDir = path.join(this.dataDir, 'transfers', id);
+    if (fs.existsSync(workDir)) {
+      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
+    }
+    this._transferencias.delete(id);
+    this._salvarTransferencias();
+    this.e._emit();
+    return true;
+  }
+
+  abrirPastaTransferencia(id) {
+    const t = this._transferencias.get(id);
+    if (!t || !t.pastaFinal) return null;
+    return t.pastaFinal;
+  }
+
+  // Configurações
+  aplicarPrivacidade({ privacidade }) {
+    const modo = normalizarModoPrivacidade(privacidade);
+    this.e.config.privacidadePadrao = modo;
+    this.e.saveConfig(this.e.config);
+    return this.info();
+  }
+
+  async configurarProxy({ ativo, host, porta, forcarTcp, killSwitch }) {
+    if (ativo !== undefined) this.e.config.socksAtivo = !!ativo;
+    if (host !== undefined) this.e.config.socksHost = String(host || '127.0.0.1').trim() || '127.0.0.1';
+    if (porta !== undefined) this.e.config.socksPort = parseInt(porta, 10) || 40000;
+    if (forcarTcp !== undefined) this.e.config.socksForcarTcp = !!forcarTcp;
+    if (killSwitch !== undefined) this.e.config.killSwitch = !!killSwitch;
+    this.e.saveConfig(this.e.config);
+    await this.proxy.verificar();
+    return this.info();
+  }
+
+  async testarProxy() {
+    return this.proxy.verificar();
+  }
+
+  configurarNAT({ upnp, pmp, holePunch }) {
+    if (upnp !== undefined) this.e.config.natUpnp = !!upnp;
+    if (pmp !== undefined) this.e.config.natPmp = !!pmp;
+    if (holePunch !== undefined) this.e.config.natHolePunch = !!holePunch;
+    this.e.saveConfig(this.e.config);
+    return this.info();
+  }
+
+  async configurarI2P({ host, porta }) {
+    if (host !== undefined) this.e.config.i2pHost = String(host || '127.0.0.1').trim();
+    if (porta !== undefined) this.e.config.i2pPort = parseInt(porta, 10) || 7656;
+    this.e.saveConfig(this.e.config);
+    if (this._i2p) { try { await this._i2p.parar(); } catch {} this._i2p = null; }
+    if (this.e.config.i2pHost && this.e.config.i2pPort) {
+      const portaLocal = parseInt(this.e.config.i2pPort, 10) || 7656;
+      this._i2p = new ClienteI2P(this.e.config.i2pHost, portaLocal, (...a) => this.log(...a));
+      await this._i2p.iniciarServico({ portaLocal });
+    }
+    return this.info();
+  }
+
+  configurarStream({ chunksMB, retomadaAuto, bandaKBps, pastaTemp }) {
+    if (chunksMB !== undefined) this.e.config.chunksMB = normalizarChunkMB(chunksMB);
+    if (retomadaAuto !== undefined) this.e.config.retomadaAuto = !!retomadaAuto;
+    if (bandaKBps !== undefined) this.e.config.bandaKBps = Math.max(0, parseInt(bandaKBps, 10));
+    if (pastaTemp !== undefined) this.e.config.tempDirCustom = String(pastaTemp || '').trim();
+    this.e.saveConfig(this.e.config);
+    return this.info();
+  }
+
+  configurarTransportes({ libp2pRelay, libp2pRelayOnly, libp2pBootstrap, ipfsApi, ipfsAtravesProxy, zeronetUrl, zeronetSite, zeronetWrapperKey }) {
+    if (libp2pRelay !== undefined) this.e.config.libp2pRelay = String(libp2pRelay || '').trim();
+    if (libp2pRelayOnly !== undefined) this.e.config.libp2pRelayOnly = !!libp2pRelayOnly;
+    if (libp2pBootstrap !== undefined) this.e.config.libp2pBootstrap = String(libp2pBootstrap || '').trim();
+    if (ipfsApi !== undefined) this.e.config.ipfsApi = String(ipfsApi || 'http://127.0.0.1:5001').trim();
+    if (ipfsAtravesProxy !== undefined) this.e.config.ipfsAtravesProxy = !!ipfsAtravesProxy;
+    if (zeronetUrl !== undefined) this.e.config.zeronetUrl = String(zeronetUrl || 'http://127.0.0.1:43110').trim();
+    if (zeronetSite !== undefined) this.e.config.zeronetSite = String(zeronetSite || '').trim();
+    if (zeronetWrapperKey !== undefined) this.e.config.zeronetWrapperKey = String(zeronetWrapperKey || '').trim();
+    this.e.saveConfig(this.e.config);
+    return this.info();
+  }
+
   async revogar(id) {
     const s = this.partilhas.get(id);
     if (!s) return false;
@@ -1620,6 +2142,12 @@ class GerenciadorPartilha {
       await this.tg.apagarCanalPartilha(s.channelRef).catch(() => {});
     }
     if (s.modo === 'torrent') this._pararTorrentShare(s);
+    if (['libp2p', 'ipfs', 'dht', 'zeronet'].includes(s.modo)) {
+      try { await this.transportes.pararPublicacao(s.modo, s.id); } catch {}
+      if (s.streamDir && fs.existsSync(s.streamDir)) {
+        try { await fs.promises.rm(s.streamDir, { recursive: true, force: true }); } catch {}
+      }
+    }
     this.partilhas.delete(id);
     this._salvar();
     this._pararTunelSeOcioso();
@@ -1640,6 +2168,13 @@ class GerenciadorPartilha {
       this._wtClient = null;
       this._torrentsAtivos.clear();
     }
+    if (this._i2p) { try { await this._i2p.parar(); } catch {} this._i2p = null; }
+    await this.transportes.shutdown();
+    // Aborta transferências ativas
+    for (const t of this._transferencias.values()) {
+      if (['ativa', 'pausada'].includes(t.estado)) t._abort.abort();
+    }
+    this._salvarTransferencias();
     if (this.httpServer) { await new Promise((r) => this.httpServer.close(() => r())); this.httpServer = null; }
   }
 

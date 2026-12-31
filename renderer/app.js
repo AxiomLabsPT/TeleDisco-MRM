@@ -1019,22 +1019,30 @@ if ($('btExecutarDescriptoLocal')) $('btExecutarDescriptoLocal').onclick = async
   }
 };
 
-// ---------- Aba Partilha de Arquivos (P2P Web + Passe TeleDisco) ----------
+// ---------- Aba Partilha de Arquivos (P2P Web + Passe TeleDisco + Novos Transportes) ----------
 let partPastaAtual = '/';
-let partAlvoEscolhido = null; // { path, label }
+let partAlvoEscolhido = null;
 let partilhasAssin = '';
+let partProtocoloEscolhido = 'web';
+let partPrivacidadeAtual = 'estrito';
+let transfAssin = '';
+let protocolosInfoCache = [];
 
 function irSubAbaPartilha(alvo) {
   document.querySelectorAll('.subaba-part').forEach((b) => b.classList.toggle('ativo', b.dataset.subpart === alvo));
   document.querySelectorAll('[data-painelpart]').forEach((p) => p.classList.toggle('oculto', p.dataset.painelpart !== alvo));
+  if (alvo === 'enviar') carregarGradeProtocolo();
+  if (alvo === 'configuracoes') carregarConfiguracoesPartilha();
 }
 document.querySelectorAll('.subaba-part').forEach((b) => b.addEventListener('click', () => irSubAbaPartilha(b.dataset.subpart)));
 
-document.querySelectorAll('input[name="optModoPartilha"]').forEach((el) => el.addEventListener('change', () => {
-  if ($('cardModoPartWeb')) $('cardModoPartWeb').classList.toggle('selecionado', $('cardModoPartWeb').querySelector('input').checked);
-  if ($('cardModoPartTd')) $('cardModoPartTd').classList.toggle('selecionado', $('cardModoPartTd').querySelector('input').checked);
-  if ($('cardModoPartTorrent')) $('cardModoPartTorrent').classList.toggle('selecionado', $('cardModoPartTorrent').querySelector('input').checked);
-}));
+// Privacidade global
+if ($('optPrivEstrito')) $('optPrivEstrito').addEventListener('change', () => { partPrivacidadeAtual = 'estrito'; });
+if ($('optPrivDireto')) $('optPrivDireto').addEventListener('change', () => { partPrivacidadeAtual = 'direto'; });
+if ($('btSalvarPrivacidade')) $('btSalvarPrivacidade').onclick = async () => {
+  const r = await chamar($('btSalvarPrivacidade'), 'partilhaSetPrivacidade', { privacidade: partPrivacidadeAtual });
+  if (r) toast('Modo de privacidade aplicado.');
+};
 
 function selecionarAlvoPartilha(caminho, rotulo, origem = 'td') {
   partAlvoEscolhido = { path: caminho, label: rotulo, origem };
@@ -1057,7 +1065,6 @@ async function carregarSeletorPartilha() {
   if (!r) return;
   partPastaAtual = r.pastaAtual || '/';
 
-  // Breadcrumb
   const tr = $('partTrilha');
   if (tr) {
     tr.innerHTML = '';
@@ -1157,31 +1164,112 @@ if ($('btPartSubir')) $('btPartSubir').onclick = () => {
 if ($('btPartilhaArquivoPc')) $('btPartilhaArquivoPc').onclick = () => escolherAlvoPc('escolherArquivoPartilha', 'arquivo');
 if ($('btPartilhaPastaPc')) $('btPartilhaPastaPc').onclick = () => escolherAlvoPc('escolherPastaPartilha', 'pasta');
 
+function atualizarResumoFormatoPartilha() {
+  const bFmt = $('badgeFormatoAtivoPartilha');
+  const p = protocolosInfoCache.find((x) => x.id === partProtocoloEscolhido);
+  const nomeProto = p ? p.nome : partProtocoloEscolhido;
+  if (bFmt) {
+    let extra = '';
+    if (partProtocoloEscolhido === 'web' && $('selModoTunelPartilha')) {
+      const m = $('selModoTunelPartilha').value;
+      const mapa = { auto: 'Cloudflare', tor: 'Tor .onion', ipv6: 'IPv6 Direto', localtunnel: 'LocalTunnel', cf_quic: 'CF QUIC', cf_http2: 'CF HTTP/2', cf_token: 'CF Token', local: 'Rede Local' };
+      extra = ` (${mapa[m] || m})`;
+    }
+    bFmt.textContent = `Formato: ${nomeProto}${extra}`;
+  }
+  if ($('wrapTunelWebInline')) {
+    $('wrapTunelWebInline').style.display = partProtocoloEscolhido === 'web' ? 'flex' : 'none';
+  }
+}
+
+async function carregarGradeProtocolo() {
+  const el = $('gradeProtocoloEnviar');
+  if (!el) return;
+  if (!protocolosInfoCache.length) {
+    const r = await chamar(null, 'partilhaProtocolos');
+    if (r) protocolosInfoCache = r;
+  }
+  el.innerHTML = '';
+  const ipfsViaProxy = !!$('cfgIpfsAtravesProxy')?.checked;
+  const libp2pTemRelay = !!$('cfgLibp2pRelay')?.value?.trim();
+  for (const p of protocolosInfoCache) {
+    const card = document.createElement('label');
+    card.className = 'protocolo-card' + (p.id === partProtocoloEscolhido ? ' selecionado' : '');
+    card.dataset.proto = p.id;
+    const bloqueado = partPrivacidadeAtual === 'estrito' && (
+      ['torrent', 'dht', 'zeronet'].includes(p.id) ||
+      (p.id === 'ipfs' && !ipfsViaProxy) ||
+      (p.id === 'libp2p' && !libp2pTemRelay)
+    );
+    if (bloqueado) card.classList.add('bloqueado');
+    const expoeIp = ['torrent', 'dht', 'zeronet', 'ipfs'].includes(p.id) || (p.id === 'libp2p' && partPrivacidadeAtual === 'direto');
+    const badgeCls = bloqueado ? 'perigo' : (expoeIp ? 'aviso' : 'ok');
+    const badgeTxt = bloqueado
+      ? (p.id === 'libp2p' ? '🔒 Requer Relay no Estrito (ou use Direto)' : '🔒 Bloqueado no Estrito (mude para Direto)')
+      : (expoeIp ? '⚠ Expõe IP (Direto)' : '🛡 Oculta IP / Compatível');
+    card.innerHTML = `
+      <div class="protocolo-topo">
+        <input type="radio" name="optProtocoloEnviar" value="${p.id}" ${p.id === partProtocoloEscolhido ? 'checked' : ''} ${bloqueado ? 'disabled' : ''}>
+        <b>${p.nome}</b>
+      </div>
+      <p class="protocolo-desc">${p.descricao}</p>
+      <span class="protocolo-badge badge-${badgeCls}">${badgeTxt}</span>
+    `;
+    card.onclick = (ev) => {
+      if (card.classList.contains('bloqueado')) {
+        ev.preventDefault();
+        toast(p.id === 'libp2p'
+          ? 'No modo Estrito, o libp2p exige um Relay configurado — ou mude para ⚡ Direto acima.'
+          : 'Este formato expõe IP. Selecione "⚡ Direto" acima para o usar.', true);
+        return;
+      }
+      partProtocoloEscolhido = p.id;
+      document.querySelectorAll('.protocolo-card').forEach(c => c.classList.toggle('selecionado', c.dataset.proto === p.id));
+      card.querySelector('input').checked = true;
+      const pinRow = $('optPartPin')?.parentElement;
+      if (pinRow) pinRow.style.display = ['web', 'tor', 'tdshare'].includes(partProtocoloEscolhido) ? '' : 'none';
+      atualizarResumoFormatoPartilha();
+    };
+    el.appendChild(card);
+  }
+  const pinRow = $('optPartPin')?.parentElement;
+  if (pinRow) pinRow.style.display = ['web', 'tor', 'tdshare'].includes(partProtocoloEscolhido) ? '' : 'none';
+  atualizarResumoFormatoPartilha();
+}
+
+// Re-render grade on privacy change
+['optPrivEstrito', 'optPrivDireto'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('change', carregarGradeProtocolo);
+});
+
 if ($('btCriarPartilha')) $('btCriarPartilha').onclick = async () => {
   if (!partAlvoEscolhido) return toast('Escolha primeiro um arquivo ou pasta na lista acima.', true);
-  const modoEl = document.querySelector('input[name="optModoPartilha"]:checked');
-  const modo = modoEl ? modoEl.value : 'web';
   const expiraHoras = parseFloat($('optPartExpira').value) || 0;
   const maxDownloads = parseInt($('optPartMaxDl').value, 10) || 0;
   const pin = $('optPartPin').value.trim();
+  const privacidade = partPrivacidadeAtual;
+  const tunel = $('selModoTunelPartilha')?.value || 'auto';
 
   const criada = await chamar($('btCriarPartilha'), 'criarPartilha', {
     path: partAlvoEscolhido.path,
     origem: partAlvoEscolhido.origem,
-    modo,
+    modo: partProtocoloEscolhido,
     expiraHoras,
     maxDownloads,
     pin,
+    privacidade,
+    tunel,
   });
   if (criada) {
     $('optPartPin').value = '';
     irSubAbaPartilha('ativas');
-    const copiar = criada.modo === 'web' ? (criada.urlPublica || criada.urlLocal) : criada.codigoTdShare;
+    const copiar = criada.link || criada.codigoTdShare || criada.magnetURI || criada.urlPublica || criada.urlLocal;
     if (copiar) {
-      try { await navigator.clipboard.writeText(copiar); toast('Partilha criada e link/código copiado para a área de transferência!'); }
+      try { await navigator.clipboard.writeText(copiar); toast('Partilha criada e link/código copiado!'); }
       catch { toast('Partilha criada com sucesso!'); }
     } else {
-      toast('Partilha criada! Aguardando link do túnel público...');
+      toast('Partilha criada! Aguardando...');
     }
   }
 };
@@ -1208,6 +1296,10 @@ function renderPartilha(pt) {
         bTun.className = 'badge-enc';
         bTun.textContent = '🧅 Modo Cebola Tor (.onion)';
         bTun.title = pt.tunnelUrl || '';
+      } else if (pt.tunnelProvider === 'i2p') {
+        bTun.className = 'badge-enc';
+        bTun.textContent = '🔒 I2P Ativo';
+        bTun.title = pt.tunnelUrl || '';
       } else {
         const prov = pt.tunnelProvider === 'cf_token' ? 'Cloudflare Próprio'
           : pt.tunnelProvider === 'cf_http2' ? 'Cloudflare HTTP/2'
@@ -1232,6 +1324,7 @@ function renderPartilha(pt) {
   if (selModoTun && pt.tunnelModo && pt.tunnelModo !== ultimoTunnelModoAplicado) {
     ultimoTunnelModoAplicado = pt.tunnelModo;
     selModoTun.value = pt.tunnelModo;
+    atualizarResumoFormatoPartilha();
     if ($('boxCfTokenPartilha')) $('boxCfTokenPartilha').classList.toggle('oculto', pt.tunnelModo !== 'cf_token');
     if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', pt.tunnelModo !== 'tor');
     if ($('boxIpv6Partilha')) $('boxIpv6Partilha').classList.toggle('oculto', pt.tunnelModo !== 'ipv6');
@@ -1260,14 +1353,15 @@ function renderPartilha(pt) {
     }
   }
 
+  // Partilhas Ativas (agora no painel Enviar)
   const el = $('listaPartilhasAtivas');
   if (!el) return;
-  const assin = JSON.stringify(pt.ativas.map((a) => [a.id, a.downloads, a.urlPublica, a.urlLocal, a.magnetURI, a.torrentPeers, Math.floor((a.expiresAt || 0) / 60000)]));
+  const assin = JSON.stringify(pt.ativas.map((a) => [a.id, a.modo, a.protocolo, a.downloads, a.link, a.codigoTdShare, a.magnetURI, a.urlPublica, a.urlLocal, a.torrentPeers, a.exposicao, a.privacidade, Math.floor((a.expiresAt || 0) / 60000)]));
   if (assin === partilhasAssin) return;
   partilhasAssin = assin;
 
   if (!pt.ativas.length) {
-    el.innerHTML = '<p class="vazio">Nenhuma partilha ativa no momento. Crie uma na sub-aba "Nova Partilha".</p>';
+    el.innerHTML = '<p class="vazio">Nenhuma partilha ativa no momento. Crie uma na sub-aba "Enviar".</p>';
     return;
   }
   el.innerHTML = '';
@@ -1284,76 +1378,56 @@ function renderPartilha(pt) {
     const badges = document.createElement('div');
     badges.className = 'partilha-badges';
     const addB = (cls, txt) => { const sp = document.createElement('span'); sp.className = cls; sp.textContent = txt; badges.appendChild(sp); };
-    addB('badge-enc', s.modo === 'web' ? '🌐 Link Web P2P' : s.modo === 'torrent' ? '🧲 Torrent P2P' : '⚡ Passe TeleDisco');
+    const modoLabel = s.protocolo === 'web' ? '🌐 Link Web' : s.protocolo === 'torrent' ? '🧲 Torrent' :
+                      s.protocolo === 'tdshare' ? '⚡ Passe' : s.protocolo === 'libp2p' ? '🔗 libp2p' :
+                      s.protocolo === 'ipfs' ? '📦 IPFS' : s.protocolo === 'dht' ? '🌐 DHT' :
+                      s.protocolo === 'zeronet' ? '🌐 ZeroNet' : s.modo;
+    addB('badge-enc', modoLabel);
+    addB(s.exposicao === 'Oculta IP' ? 'badge-ok' : 'badge-aviso', s.exposicao);
     addB('badge-normal', tempoRestanteStr(s.expiresAt));
-    if (s.modo === 'torrent') {
+    if (s.modo === 'torrent' || s.protocolo === 'torrent') {
       addB('badge-normal', `${s.torrentPeers || 0} peer(s)`);
     } else {
-      addB('badge-normal', s.maxDownloads > 0 ? `${s.downloads}/${s.maxDownloads} downloads` : `${s.downloads} download(s)`);
+      addB('badge-normal', s.maxDownloads > 0 ? `${s.downloads}/${s.maxDownloads} dl` : `${s.downloads} dl`);
     }
-    if (s.temPin) addB('badge-parcial', '🔒 Com PIN');
+    if (s.temPin) addB('badge-parcial', '🔒 PIN');
     topo.append(tit, badges);
 
     const urlBox = document.createElement('div');
     urlBox.className = 'partilha-url';
-    if (s.modo === 'web') {
-      urlBox.textContent = s.urlPublica || s.urlLocal || 'Gerando link do túnel...';
-    } else if (s.modo === 'torrent') {
-      urlBox.textContent = s.magnetURI || s.infoHash || '';
-    } else {
-      urlBox.textContent = (s.codigoTdShare || '').slice(0, 90) + '...';
-    }
+    urlBox.textContent = s.link || s.codigoTdShare || s.magnetURI || s.urlPublica || s.urlLocal || '...';
 
     const acoes = document.createElement('div');
     acoes.className = 'acoes';
-    if (s.modo === 'web') {
-      if (s.urlPublica) {
-        const bPub = document.createElement('button');
-        bPub.type = 'button'; bPub.className = 'prim';
-        bPub.textContent = s.urlPublica.includes('.onion') ? 'Copiar Link Cebola (.onion)' : 'Copiar Link Público (HTTPS)';
-        bPub.onclick = async () => { await navigator.clipboard.writeText(s.urlPublica); toast('Link público copiado!'); };
-        acoes.appendChild(bPub);
-      }
-      if (s.urlLocal) {
-        const bLoc = document.createElement('button');
-        bLoc.type = 'button'; bLoc.className = 'sec'; bLoc.textContent = 'Copiar Link Rede Local';
-        bLoc.onclick = async () => { await navigator.clipboard.writeText(s.urlLocal); toast('Link de rede local copiado!'); };
-        acoes.appendChild(bLoc);
-      }
-    } else if (s.modo === 'torrent') {
-      if (s.magnetURI) {
-        const bMag = document.createElement('button');
-        bMag.type = 'button'; bMag.className = 'prim'; bMag.textContent = 'Copiar Magnet Link';
-        bMag.onclick = async () => { await navigator.clipboard.writeText(s.magnetURI); toast('Magnet link copiado!'); };
-        acoes.appendChild(bMag);
-      }
-      if (s.temTorrentFile) {
-        const bTor = document.createElement('button');
-        bTor.type = 'button'; bTor.className = 'sec'; bTor.textContent = 'Salvar .torrent';
-        bTor.onclick = async () => {
-          const ok = await chamar(bTor, 'salvarArquivoTorrent', s.id);
-          if (ok) toast('Arquivo .torrent salvo!');
-        };
-        acoes.appendChild(bTor);
-      }
-    } else {
-      const bCod = document.createElement('button');
-      bCod.type = 'button'; bCod.className = 'prim'; bCod.textContent = 'Copiar Código';
-      bCod.onclick = async () => { await navigator.clipboard.writeText(s.codigoTdShare); toast('Código Passe TeleDisco copiado!'); };
-      const bArq = document.createElement('button');
-      bArq.type = 'button'; bArq.className = 'sec'; bArq.textContent = 'Salvar arquivo .tdshare';
-      bArq.onclick = async () => {
-        const ok = await chamar(bArq, 'salvarArquivoTdShare', { nome: s.nome, codigo: s.codigoTdShare });
-        if (ok) toast('Arquivo .tdshare salvo!');
-      };
-      acoes.append(bCod, bArq);
+    const copyBtn = (label, text) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'prim'; b.textContent = label;
+      b.onclick = async () => { await navigator.clipboard.writeText(text); toast('Copiado!'); };
+      return b;
+    };
+    if (s.link) acoes.appendChild(copyBtn('Copiar Link', s.link));
+    if (s.codigoTdShare) acoes.appendChild(copyBtn('Copiar Código', s.codigoTdShare));
+    if (s.magnetURI) acoes.appendChild(copyBtn('Copiar Magnet', s.magnetURI));
+    if (s.urlPublica) acoes.appendChild(copyBtn(s.urlPublica.includes('.onion') ? 'Copiar .onion' : 'Copiar Público', s.urlPublica));
+    if (s.urlLocal) acoes.appendChild(copyBtn('Copiar Local', s.urlLocal));
+    if (s.temTorrentFile) {
+      const bTor = document.createElement('button');
+      bTor.type = 'button'; bTor.className = 'sec'; bTor.textContent = 'Salvar .torrent';
+      bTor.onclick = async () => { const ok = await chamar(bTor, 'salvarArquivoTorrent', s.id); if (ok) toast('.torrent salvo!'); };
+      acoes.appendChild(bTor);
+    }
+    if (s.descriptor) {
+      const bDesc = document.createElement('button');
+      bDesc.type = 'button'; bDesc.className = 'sec'; bDesc.textContent = 'Ver Descriptor';
+      bDesc.onclick = () => toast(JSON.stringify(s.descriptor, null, 2));
+      acoes.appendChild(bDesc);
     }
 
     const bRev = document.createElement('button');
-    bRev.type = 'button'; bRev.className = 'perigo'; bRev.textContent = 'Revogar agora';
+    bRev.type = 'button'; bRev.className = 'perigo'; bRev.textContent = 'Revogar';
     bRev.onclick = async () => {
       if (!confirm(`Revogar imediatamente o acesso a "${s.nome}"?`)) return;
-      if (await chamar(bRev, 'revogarPartilha', s.id)) toast('Partilha revogada e encerrada.');
+      if (await chamar(bRev, 'revogarPartilha', s.id)) toast('Partilha revogada.');
     };
     acoes.appendChild(bRev);
 
@@ -1362,6 +1436,7 @@ function renderPartilha(pt) {
   }
 }
 
+// --- Receber (link único) ---
 if ($('optDestinoReceber')) $('optDestinoReceber').addEventListener('change', () => {
   if ($('wrapPastaReceberPc')) $('wrapPastaReceberPc').classList.toggle('oculto', $('optDestinoReceber').value !== 'pc');
 });
@@ -1371,47 +1446,273 @@ if ($('btEscolherPastaReceber')) $('btEscolherPastaReceber').onclick = async () 
 };
 if ($('btCarregarArqTdShare')) $('btCarregarArqTdShare').onclick = async () => {
   const r = await chamar($('btCarregarArqTdShare'), 'abrirArquivoTdShare');
-  if (r && r.codigo) { $('inpCodigoReceber').value = r.codigo; toast('Arquivo .tdshare carregado.'); }
+  if (r && r.codigo) { $('inpLinkReceber').value = r.codigo; toast('Arquivo .tdshare carregado.'); }
 };
-if ($('btBaixarPasseAmigo')) $('btBaixarPasseAmigo').onclick = async () => {
-  const codigo = $('inpCodigoReceber').value.trim();
-  if (!codigo) return toast('Cole o código TDSHARE1:... ou carregue um arquivo .tdshare.', true);
-  const r = await chamar($('btBaixarPasseAmigo'), 'receberPasse', {
-    codigo,
+if ($('btEscolherArqTorrent')) $('btEscolherArqTorrent').onclick = async () => {
+  const p = await chamar($('btEscolherArqTorrent'), 'escolherArquivoTorrent');
+  if (p && $('inpLinkReceber')) $('inpLinkReceber').value = p;
+};
+
+if ($('inpLinkReceber')) {
+  let avaliarT = null;
+  $('inpLinkReceber').addEventListener('input', () => {
+    clearTimeout(avaliarT);
+    avaliarT = setTimeout(async () => {
+      const txt = $('inpLinkReceber').value.trim();
+      if (!txt) { if ($('infoLinkReceber')) { $('infoLinkReceber').classList.add('oculto'); } return; }
+      const r = await chamar(null, 'partilhaAvaliarLink', txt);
+      if ($('infoLinkReceber')) {
+        if (r.ok) {
+          $('infoLinkReceber').className = 'dica';
+          const badge = r.expõeIp ? '⚠ Expõe IP' : '✅ Oculta IP';
+          $('infoLinkReceber').innerHTML = `Protocolo: <b>${r.protocolo}</b> · ${badge} · ${r.chavePresente ? '🔑 Chave no link' : '🔒 Sem chave'}${r.aviso ? ' · ' + r.aviso : ''}`;
+        } else {
+          $('infoLinkReceber').className = 'dica erro';
+          $('infoLinkReceber').textContent = r.erro || 'Link inválido';
+        }
+        $('infoLinkReceber').classList.remove('oculto');
+      }
+    }, 300);
+  });
+}
+
+if ($('btBaixarLinkUnico')) $('btBaixarLinkUnico').onclick = async () => {
+  const link = $('inpLinkReceber').value.trim();
+  if (!link) return toast('Cole um link suportado.', true);
+  const r = await chamar($('btBaixarLinkUnico'), 'partilhaReceberLink', {
+    texto: link,
     pin: $('inpPinReceber').value.trim(),
     destinoModo: $('optDestinoReceber').value,
     pastaLocal: $('inpPastaReceberPc').value.trim(),
   });
   if (r) {
-    toast(`Recebido! ${r.totalArquivos} arquivo(s) salvo(s) em ${r.destino}`);
-    if (r.modo === 'pc') api.abrirPastaLocal(r.destino);
+    toast('Transferência iniciada! Vá para a sub-aba "Transferências" para acompanhar.');
+    irSubAbaPartilha('transferencias');
   }
 };
-if ($('btEscolherArqTorrent')) $('btEscolherArqTorrent').onclick = async () => {
-  const p = await chamar($('btEscolherArqTorrent'), 'escolherArquivoTorrent');
-  if (p && $('inpMagnetReceber')) $('inpMagnetReceber').value = p;
-};
-if ($('btBaixarTorrentAmigo')) $('btBaixarTorrentAmigo').onclick = async () => {
-  const fonte = $('inpMagnetReceber')?.value.trim();
-  if (!fonte) return toast('Cole um link Magnet ou escolha um arquivo .torrent.', true);
-  const pastaLocal = $('inpPastaReceberPc')?.value.trim() || '';
-  const r = await chamar($('btBaixarTorrentAmigo'), 'receberTorrent', { fonte, pastaLocal });
-  if (r) {
-    toast(`Torrent baixado! "${r.nome}" salvo em ${r.pasta}`);
-    api.abrirPastaLocal(r.pasta);
+
+// --- Transferências ---
+function renderTransferencias(trs) {
+  const el = $('listaTransferencias');
+  if (!el) return;
+  const lista = Array.isArray(trs) ? trs : (trs?.transferencias || []);
+  const assin = JSON.stringify(lista.map(t => [t.id, t.estado, t.done, t.total, t.velocidade]));
+  if (assin === transfAssin) return;
+  transfAssin = assin;
+
+  if (!lista.length) {
+    el.innerHTML = '<p class="vazio">Nenhuma transferência no momento.</p>';
+    return;
   }
-};
-if ($('btBaixarOnionAmigo')) $('btBaixarOnionAmigo').onclick = async () => {
-  const url = $('inpOnionReceber')?.value.trim();
-  if (!url) return toast('Cole um link .onion para baixar.', true);
-  const pin = $('inpOnionPinReceber')?.value.trim() || '';
-  const pastaLocal = $('inpPastaReceberPc')?.value.trim() || '';
-  const r = await chamar($('btBaixarOnionAmigo'), 'receberOnion', { url, pin, pastaLocal });
-  if (r) {
-    toast(`Baixado via Tor! "${r.nome}" salvo em ${r.pasta}`);
-    api.abrirPastaLocal(r.pasta);
+  el.innerHTML = '';
+  for (const t of lista) {
+    const card = document.createElement('div');
+    card.className = 'transf-card';
+
+    const topo = document.createElement('div');
+    topo.className = 'transf-topo';
+    const tit = document.createElement('div');
+    tit.className = 'transf-tit';
+    tit.textContent = `${t.nome} (${fmt(t.total || t.bytes)})`;
+    const badges = document.createElement('div');
+    badges.className = 'transf-badges';
+    const addB = (cls, txt) => { const sp = document.createElement('span'); sp.className = cls; sp.textContent = txt; badges.appendChild(sp); };
+    addB('badge-enc', t.protocolo?.toUpperCase() || '...');
+    addB(t.expõeIp ? 'badge-aviso' : 'badge-ok', t.expõeIp ? 'Expõe IP' : 'Oculta IP');
+    addB('badge-normal', t.estado === 'ativa' ? '⬇ Ativa' : t.estado === 'pausada' ? '⏸ Pausada' : t.estado === 'concluida' ? '✅ Concluída' : t.estado === 'erro' ? '❌ Erro' : '⛔ Cancelada');
+    topo.append(tit, badges);
+
+    const corpo = document.createElement('div');
+    corpo.className = 'transf-corpo';
+
+    const prog = document.createElement('div');
+    prog.className = 'transf-progresso';
+    const barra = document.createElement('div');
+    barra.className = 'transf-barra';
+    const fill = document.createElement('i');
+    const pct = t.total ? Math.min(100, (t.done / t.total) * 100) : 0;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    barra.appendChild(fill);
+    const info = document.createElement('div');
+    info.className = 'transf-info';
+    info.textContent = `${fmt(t.done)} / ${fmt(t.total)} · ${t.velocidade ? fmt(t.velocidade) + '/s' : t.etapa || ''}`;
+    prog.append(barra, info);
+
+    const acoes = document.createElement('div');
+    acoes.className = 'transf-acoes';
+    const mkBtn = (label, cls, fn, disabled) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = cls; b.textContent = label; b.disabled = disabled;
+      b.onclick = fn;
+      return b;
+    };
+    if (t.estado === 'ativa') acoes.appendChild(mkBtn('⏸ Pausar', 'sec', async () => { await chamar(null, 'partilhaPausarTransferencia', t.id); }));
+    if (t.estado === 'pausada') acoes.appendChild(mkBtn('▶ Retomar', 'prim', async () => { await chamar(null, 'partilhaRetomarTransferencia', t.id); }));
+    if (['ativa', 'pausada'].includes(t.estado)) acoes.appendChild(mkBtn('✖ Cancelar', 'perigo', async () => { await chamar(null, 'partilhaCancelarTransferencia', t.id); }));
+    if (t.estado === 'concluida' && t.pastaFinal) acoes.appendChild(mkBtn('📂 Abrir Pasta', 'sec', async () => { const p = await chamar(null, 'partilhaAbrirPastaTransferencia', t.id); if (p) api.abrirPastaLocal(p); }));
+    if (t.link) acoes.appendChild(mkBtn('🔗 Copiar Link', 'sec', async () => { await navigator.clipboard.writeText(t.link); toast('Link copiado!'); }));
+    acoes.appendChild(mkBtn('🗑 Remover', 'sec', async () => { await chamar(null, 'partilhaRemoverTransferencia', t.id); }, false));
+    if (t.erro) {
+      const errDiv = document.createElement('div');
+      errDiv.style.color = 'var(--rosa)'; errDiv.style.fontSize = '12px'; errDiv.style.marginTop = '4px';
+      errDiv.textContent = 'Erro: ' + t.erro;
+      corpo.appendChild(errDiv);
+    }
+    corpo.append(prog, acoes);
+    card.append(topo, corpo);
+    el.appendChild(card);
   }
+}
+
+async function carregarTransferenciasLoop() {
+  const r = await chamar(null, 'partilhaTransferencias');
+  if (r) renderTransferencias(r);
+}
+setInterval(carregarTransferenciasLoop, 1500);
+
+// --- Configurações da Aba Partilha ---
+async function carregarConfiguracoesPartilha() {
+  const r = await chamar(null, 'partilhaInfo');
+  if (!r) return;
+  partPrivacidadeAtual = r.privacidadePadrao || 'estrito';
+  if ($('optPrivEstrito')) $('optPrivEstrito').checked = partPrivacidadeAtual === 'estrito';
+  if ($('optPrivDireto')) $('optPrivDireto').checked = partPrivacidadeAtual === 'direto';
+
+  // Proxy
+  if ($('cfgSocksAtivo')) $('cfgSocksAtivo').checked = r.socksAtivo || false;
+  if ($('cfgSocksHost')) $('cfgSocksHost').value = r.socksHost || '127.0.0.1';
+  if ($('cfgSocksPort')) $('cfgSocksPort').value = r.socksPort || 40000;
+  if ($('cfgSocksForcarTcp')) $('cfgSocksForcarTcp').checked = r.socksForcarTcp !== false;
+  if ($('cfgKillSwitch')) $('cfgKillSwitch').checked = r.killSwitch !== false;
+
+  // Stream
+  if ($('cfgChunksMB')) $('cfgChunksMB').value = String(r.chunksMB || 8);
+  if ($('cfgRetomadaAuto')) $('cfgRetomadaAuto').checked = r.retomadaAuto !== false;
+  if ($('cfgBandaKBps')) $('cfgBandaKBps').value = String(r.bandaKBps || 0);
+
+  // Tunnel Web
+  if ($('cfgTunnelModo')) $('cfgTunnelModo').value = r.tunnelModo || 'auto';
+  if ($('cfgCfTokenFields')) $('cfgCfTokenFields').style.display = (r.tunnelModo === 'cf_token') ? '' : 'none';
+  if ($('cfgCfToken')) $('cfgCfToken').value = r.cfToken || '';
+  if ($('cfgCfUrl')) $('cfgCfUrl').value = r.cfPublicUrl || '';
+
+  // Novos Protocolos
+  if ($('cfgLibp2pRelay')) $('cfgLibp2pRelay').value = r.libp2pRelay || '';
+  if ($('cfgLibp2pRelayOnly')) $('cfgLibp2pRelayOnly').checked = r.libp2pRelayOnly || false;
+  if ($('cfgLibp2pBootstrap')) $('cfgLibp2pBootstrap').value = r.libp2pBootstrap || '';
+  if ($('cfgIpfsApi')) $('cfgIpfsApi').value = r.ipfsApi || 'http://127.0.0.1:5001';
+  if ($('cfgIpfsAtravesProxy')) $('cfgIpfsAtravesProxy').checked = r.ipfsAtravesProxy || false;
+  if ($('cfgZeronetUrl')) $('cfgZeronetUrl').value = r.zeronetUrl || 'http://127.0.0.1:43110';
+  if ($('cfgZeronetSite')) $('cfgZeronetSite').value = r.zeronetSite || '';
+  if ($('cfgZeronetWrapperKey')) $('cfgZeronetWrapperKey').value = r.zeronetWrapperKey || '';
+  if ($('cfgI2pHost')) $('cfgI2pHost').value = r.i2pHost || '127.0.0.1';
+  if ($('cfgI2pPort')) $('cfgI2pPort').value = r.i2pPort || 7656;
+
+  // NAT
+  if ($('cfgNatUpnp')) $('cfgNatUpnp').checked = r.natUpnp !== false;
+  if ($('cfgNatPmp')) $('cfgNatPmp').checked = r.natPmp !== false;
+  if ($('cfgNatHolePunch')) $('cfgNatHolePunch').checked = r.natHolePunch !== false;
+
+  carregarGradeProtocolo();
+}
+
+if ($('btTestarProxy')) $('btTestarProxy').onclick = async () => {
+  const r = await chamar($('btTestarProxy'), 'partilhaTestarProxy');
+  if (r) toast(r.status === 'ok' ? '✅ Proxy OK' : `❌ ${r.ultimoErro || 'Falha'}`, r.status !== 'ok');
 };
+if ($('btSalvarProxy')) $('btSalvarProxy').onclick = async () => {
+  await chamar($('btSalvarProxy'), 'partilhaConfigProxy', {
+    ativo: $('cfgSocksAtivo')?.checked,
+    host: $('cfgSocksHost')?.value,
+    porta: parseInt($('cfgSocksPort')?.value, 10),
+    forcarTcp: $('cfgSocksForcarTcp')?.checked,
+    killSwitch: $('cfgKillSwitch')?.checked,
+  });
+  toast('Proxy salvo.');
+};
+
+if ($('cfgTunnelModo')) $('cfgTunnelModo').addEventListener('change', () => {
+  if ($('cfgCfTokenFields')) $('cfgCfTokenFields').style.display = ($('cfgTunnelModo').value === 'cf_token') ? '' : 'none';
+});
+if ($('btSalvarTunnelModo')) $('btSalvarTunnelModo').onclick = async () => {
+  await chamar($('btSalvarTunnelModo'), 'partilhaConfigTunel', { modo: $('cfgTunnelModo').value });
+  toast('Modo do túnel salvo.');
+};
+
+if ($('btSalvarNovosProtocolos')) $('btSalvarNovosProtocolos').onclick = async () => {
+  await chamar($('btSalvarNovosProtocolos'), 'partilhaConfigTransportes', {
+    libp2pRelay: $('cfgLibp2pRelay')?.value,
+    libp2pRelayOnly: $('cfgLibp2pRelayOnly')?.checked,
+    libp2pBootstrap: $('cfgLibp2pBootstrap')?.value,
+    ipfsApi: $('cfgIpfsApi')?.value,
+    ipfsAtravesProxy: $('cfgIpfsAtravesProxy')?.checked,
+    zeronetUrl: $('cfgZeronetUrl')?.value,
+    zeronetSite: $('cfgZeronetSite')?.value,
+    zeronetWrapperKey: $('cfgZeronetWrapperKey')?.value,
+  });
+  toast('Novos protocolos salvos.');
+};
+
+if ($('btSalvarNAT')) $('btSalvarNAT').onclick = async () => {
+  await chamar($('btSalvarNAT'), 'partilhaConfigNAT', {
+    upnp: $('cfgNatUpnp')?.checked,
+    pmp: $('cfgNatPmp')?.checked,
+    holePunch: $('cfgNatHolePunch')?.checked,
+  });
+  toast('NAT salvo.');
+};
+
+if ($('btLimparTransferenciasConcluidas')) $('btLimparTransferenciasConcluidas').onclick = async () => {
+  const r = await chamar(null, 'partilhaTransferencias');
+  if (r?.transferencias) {
+    for (const t of r.transferencias) {
+      if (['concluida', 'erro', 'cancelada'].includes(t.estado)) {
+        await chamar(null, 'partilhaRemoverTransferencia', t.id);
+      }
+    }
+  }
+  toast('Concluídas removidas.');
+};
+
+if ($('btEscolherPastaTemp')) $('btEscolherPastaTemp').onclick = async () => {
+  const p = await chamar(null, 'escolherPasta', $('cfgPastaTemp')?.value);
+  if (p) $('cfgPastaTemp').value = p;
+};
+
+if ($('btSalvarPrivacidade')) $('btSalvarPrivacidade').onclick = async () => {
+  const r = await chamar($('btSalvarPrivacidade'), 'partilhaSetPrivacidade', { privacidade: partPrivacidadeAtual });
+  if (r) toast('Privacidade aplicada.');
+};
+
+// Stream config
+['cfgChunksMB', 'cfgRetomadaAuto', 'cfgBandaKBps', 'cfgPastaTemp'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('change', async () => {
+    await chamar(null, 'partilhaConfigStream', {
+      chunksMB: parseInt($('cfgChunksMB')?.value, 10),
+      retomadaAuto: $('cfgRetomadaAuto')?.checked,
+      bandaKBps: parseInt($('cfgBandaKBps')?.value, 10),
+      pastaTemp: $('cfgPastaTemp')?.value,
+    });
+  });
+});
+
+// I2P
+if ($('btSalvarNovosProtocolos')) {
+  // já salvo acima
+} else {
+  const btnI2p = document.createElement('button');
+  btnI2p.textContent = 'Salvar I2P';
+  btnI2p.className = 'sec';
+  btnI2p.onclick = async () => {
+    await chamar(btnI2p, 'partilhaConfigI2P', {
+      host: $('cfgI2pHost')?.value,
+      porta: parseInt($('cfgI2pPort')?.value, 10),
+    });
+    toast('I2P salvo.');
+  };
+  // Inserir depois do btSalvarNovosProtocolos se existir
+}
 
 api.aoMudarEstado(render);
 chamar(null, 'estado').then((s) => s && render(s));
@@ -2610,6 +2911,7 @@ if ($('selModoTunelPartilha')) {
     if ($('boxTorOnionPartilha')) $('boxTorOnionPartilha').classList.toggle('oculto', v !== 'tor');
     if ($('boxIpv6Partilha')) $('boxIpv6Partilha').classList.toggle('oculto', v !== 'ipv6');
     if ($('boxLocalTunnelPartilha')) $('boxLocalTunnelPartilha').classList.toggle('oculto', v !== 'localtunnel');
+    atualizarResumoFormatoPartilha();
   };
 }
 if ($('btCopiarCfLocalService')) {

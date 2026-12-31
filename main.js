@@ -526,6 +526,35 @@ ipcMain.handle('receberOnion', wrap((o) => {
   return engine.partilha.receberOnion({ ...o, pastaLocal: o?.pastaLocal || pastaPadrao });
 }));
 
+ipcMain.handle('partilhaReceberLink', wrap((o) => {
+  const pastaPadrao = path.join(app.getPath('downloads'), 'TeleDisco-Recebidos');
+  return engine.partilha.receberLink({ ...o, pastaLocal: o?.pastaLocal || pastaPadrao });
+}));
+
+ipcMain.handle('partilhaTransferencias', wrap(() => engine.partilha.listarTransferencias()));
+ipcMain.handle('partilhaPausarTransferencia', wrap((id) => engine.partilha.pausarTransferencia(id)));
+ipcMain.handle('partilhaRetomarTransferencia', wrap((id) => engine.partilha.retomarTransferencia(id)));
+ipcMain.handle('partilhaCancelarTransferencia', wrap((id) => engine.partilha.cancelarTransferencia(id)));
+ipcMain.handle('partilhaRemoverTransferencia', wrap((id) => engine.partilha.removerTransferencia(id)));
+ipcMain.handle('partilhaAbrirPastaTransferencia', wrap((id) => engine.partilha.abrirPastaTransferencia(id)));
+
+ipcMain.handle('partilhaProtocolos', wrap(() => {
+  const { PROTOCOLOS_INFO } = require('./src/partilha-transportes');
+  return PROTOCOLOS_INFO;
+}));
+
+ipcMain.handle('partilhaAvaliarLink', wrap((texto) => engine.partilha.avaliarLink(texto)));
+
+ipcMain.handle('partilhaSetPrivacidade', wrap((o) => engine.partilha.aplicarPrivacidade(o || {})));
+ipcMain.handle('partilhaConfigProxy', wrap((o) => engine.partilha.configurarProxy(o || {})));
+ipcMain.handle('partilhaTestarProxy', wrap(() => engine.partilha.testarProxy()));
+ipcMain.handle('partilhaConfigNAT', wrap((o) => engine.partilha.configurarNAT(o || {})));
+ipcMain.handle('partilhaConfigI2P', wrap((o) => engine.partilha.configurarI2P(o || {})));
+ipcMain.handle('partilhaConfigStream', wrap((o) => engine.partilha.configurarStream(o || {})));
+ipcMain.handle('partilhaConfigTransportes', wrap((o) => engine.partilha.configurarTransportes(o || {})));
+
+ipcMain.handle('partilhaInfo', wrap(() => engine.partilha.info()));
+
 ipcMain.handle('escolherArquivosEnc', wrap(async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Selecionar arquivos criptografados (.enc)',

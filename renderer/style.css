@@ -1059,6 +1059,289 @@ button:disabled {
   padding: 2px 8px;
 }
 
+.badge-ok {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #46d18d22;
+  color: var(--ok);
+  border: 1px solid #46d18d55;
+  border-radius: 99px;
+  padding: 2px 8px;
+}
+
+.badge-aviso {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #f5c34422;
+  color: var(--amarelo);
+  border: 1px solid #f5c34455;
+  border-radius: 99px;
+  padding: 2px 8px;
+}
+
+.badge-perigo {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #ff595a22;
+  color: var(--rosa);
+  border: 1px solid #ff595a55;
+  border-radius: 99px;
+  padding: 2px 8px;
+}
+
+/* Grade 3 e 4 colunas para protocolos e campos */
+.grade-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.grade-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.priv-barra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.priv-opcoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  flex: 1;
+}
+
+.priv-pilula {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--borda);
+  background: var(--fundo);
+  color: var(--texto);
+  cursor: pointer;
+  margin: 0;
+}
+
+.priv-pilula input[type="radio"] {
+  width: auto !important;
+  margin: 0;
+  accent-color: var(--ciano);
+}
+
+.protocolo-topo input[type="radio"] {
+  width: auto !important;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--ciano);
+}
+
+.tunel-inline {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Cartões de protocolo na aba Enviar */
+.protocolo-card {
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  transition: border .15s, background .15s, box-shadow .15s;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.protocolo-card:hover {
+  border-color: var(--ciano);
+  background: var(--painel2);
+  box-shadow: 0 0 0 1px var(--ciano) inset;
+}
+.protocolo-card.selecionado {
+  border-color: var(--ciano);
+  background: linear-gradient(135deg, #2aabee1a, #229ed911);
+  box-shadow: 0 0 0 1px var(--ciano) inset;
+}
+.protocolo-card.bloqueado {
+  opacity: 0.55;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+.protocolo-topo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.protocolo-topo input[type="radio"] {
+  accent-color: var(--ciano);
+}
+.protocolo-topo b {
+  font-size: 13.5px;
+  color: var(--texto);
+}
+.protocolo-desc {
+  font-size: 12px;
+  color: var(--suave);
+  line-height: 1.4;
+}
+.protocolo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+  margin-top: 2px;
+}
+
+/* Cartões de transferência */
+.transf-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.transf-card {
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.transf-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.transf-tit {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--texto);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transf-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.transf-corpo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.transf-progresso {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.transf-barra {
+  flex: 1;
+  min-width: 120px;
+  height: 7px;
+  background: var(--fundo);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.transf-barra i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--azul2), var(--verde));
+  border-radius: 99px;
+  transition: width .2s;
+}
+.transf-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--suave);
+  white-space: nowrap;
+}
+.transf-acoes {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.transf-acoes button {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+/* Seções de configuração */
+.cartao details summary {
+  list-style: none;
+  cursor: pointer;
+}
+.cartao details summary::-webkit-details-marker {
+  display: none;
+}
+.cartao details summary::before {
+  content: '▸ ';
+  display: inline-block;
+  transition: transform .15s;
+  color: var(--ciano);
+  font-size: 12px;
+}
+.cartao details[open] summary::before {
+  transform: rotate(90deg);
+}
+
+/* Sub-abas de partilha */
+.subaba-part {
+  background: none;
+  border: 0;
+  color: var(--suave);
+  padding: 8px 16px;
+  border-radius: 8px;
+  font: 600 13.5px "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.subaba-part:hover {
+  color: var(--texto);
+  background: var(--painel2);
+}
+.subaba-part.ativo {
+  background: linear-gradient(135deg, #2aabee33, #229ed922);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px #2aabee66;
+}
+
 /* Explorador Visual estilo Pastas do Windows */
 .explorer-card {
   gap: 14px;
