@@ -10,7 +10,7 @@
 [![Plataforma](https://img.shields.io/badge/Windows-10_%2F_11_(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FrameForge-Beta/TeleDisco-MRM/releases/latest)
 [![Stack](https://img.shields.io/badge/Electron-Node.js-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Criptografia](https://img.shields.io/badge/Criptografia-Pós--Quântica_ML--KEM--1024-8B5CF6?style=for-the-badge&logo=shield&logoColor=white)](#-segurança-e-criptografia-perpétua)
-[![Licença](https://img.shields.io/badge/Licença-MIT-00C853?style=for-the-badge)](LICENSE)
+[![Licença](https://img.shields.io/badge/Licença-Apache_2.0-00C853?style=for-the-badge)](LICENSE)
 
 <br/>
 
@@ -140,4 +140,4 @@ npm start
 
 ## 📄 Licença
 
-Este projeto está licenciado sob os termos da **Licença MIT**. Consulta o ficheiro [LICENSE](LICENSE) para mais detalhes.
+Este projeto está licenciado sob os termos da **Apache License 2.0**. Consulta o ficheiro [LICENSE](LICENSE) para mais detalhes.
