@@ -4,7 +4,7 @@
   "description": "TeleDisco MRM - use o Telegram como uma unidade de disco ilimitada no Windows",
   "main": "main.js",
   "author": "MRM",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "private": true,
   "dependencies": {
     "@chainsafe/libp2p-noise": "^17.0.0",
